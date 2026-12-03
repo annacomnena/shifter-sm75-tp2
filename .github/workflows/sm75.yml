@@ -84,3 +84,15 @@ jobs:
             shifter_balanced_three_projection -j"$(nproc)"
           ./build/device/shifter_native_recipe_contract
           ./build/device/shifter_balanced_three_projection
+      - name: Run the TP=2 probes
+        # The geometry probe needs a device only because its link closure pulls
+        # in shifter_native_ops; it never touches one. The allreduce probe does
+        # need both GPUs, and the kernel it exercises spins until every rank
+        # arrives, so a timeout is mandatory rather than defensive.
+        timeout-minutes: 20
+        run: |
+          python components/shifter-runtime/tools/gen_tp_shard_artifact.py /tmp/tp_shard.cache
+          cmake --build build/device --target shifter_tp_shard_probe \
+            shifter_p2p_allreduce_probe -j"$(nproc)"
+          ./build/device/shifter_tp_shard_probe /tmp/tp_shard.cache
+          timeout -s KILL 120 ./build/device/shifter_p2p_allreduce_probe
