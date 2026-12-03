@@ -41,6 +41,28 @@ bool is_panel_layout(QuantLayout layout) {
            layout == QuantLayout::PquantChannelM128A4AffineH512;
 }
 
+// SHI4 balanced (one or two scale domains) is the layout the 27B checkpoint uses
+// for its fused MLP parents, so TP=2 cannot work without slicing it. Its payload
+// is four planes:
+//
+//   code   [0, code_bytes)            per row, k/2 bytes   (INT4 pairs)
+//   high   [high_offset, ..)          per row, k/16 bytes  (the 4th bit)
+//   scale  [scale_offset, ..)         per 128-row panel, 256 bytes
+//   tail   after scale_bytes          signs(k bf16) + domains*(ci,pre)(k bf16 each)
+//
+// The first three planes are row-major, so a row slice is a straight panel copy.
+// The tail is indexed by column, so a column slice takes a half-width window.
+bool is_shi4_balanced_layout(QuantLayout layout) {
+    return layout == QuantLayout::Shi4BalancedOneDomain ||
+           layout == QuantLayout::Shi4BalancedTwoDomains;
+}
+
+// Bytes of the column-indexed tail: signs plus every scale domain pair.
+std::uint64_t shi4_tail_bytes(const WeightGeometry& g) {
+    const int domains = g.layout == QuantLayout::Shi4BalancedTwoDomains ? 2 : 1;
+    return static_cast<std::uint64_t>(2) * g.shape.back() * (1 + 2 * domains);
+}
+
 class SourceObjectCache {
 public:
     explicit SourceObjectCache(const artifact::Reader& reader) : reader_(reader) {}
@@ -102,6 +124,44 @@ std::vector<std::byte> build_row_sliced_parent(const artifact::Reader& reader, S
             const auto& src = cache.acquire(s.object);
             std::memcpy(dst.data() + s.dst_row0 * k * wb, src.data() + s.src_row0 * k * wb,
                         s.nrows * k * wb);
+        }
+        return dst;
+    }
+
+    if (is_shi4_balanced_layout(src0.layout)) {
+        // Only the three row-major planes move; the column-indexed tail is
+        // shared by every row, so one copy serves the whole destination.
+        const auto k   = cols;
+        const auto tail = shi4_tail_bytes(src0);
+        if (dst_rows % 128 != 0 || src0.shape.back() != k)
+            throw artifact::ArtifactError("TP=2 SHI4 row-slice requires M128 alignment");
+        bool copied_tail = false;
+        for (const auto& s : slices) {
+            const auto& g = reader.geometry(s.object);
+            if (!is_shi4_balanced_layout(g.layout) || g.format != src0.format ||
+                g.shape.back() != k)
+                throw artifact::ArtifactError("TP=2 SHI4 row-slice group is incompatible");
+            if (s.src_row0 % 128 != 0 || s.nrows % 128 != 0 || s.dst_row0 % 128 != 0)
+                throw artifact::ArtifactError("TP=2 SHI4 row-slice must align to 128-row panels");
+            const auto& src = cache.acquire(s.object);
+            std::memcpy(dst.data() + s.dst_row0 * out_geom.code_bytes_per_row,
+                        src.data() + s.src_row0 * g.code_bytes_per_row,
+                        s.nrows * g.code_bytes_per_row);
+            if (g.high_bytes_per_row > 0)
+                std::memcpy(dst.data() + out_geom.high_offset + s.dst_row0 * out_geom.high_bytes_per_row,
+                            src.data() + g.high_offset + s.src_row0 * g.high_bytes_per_row,
+                            s.nrows * g.high_bytes_per_row);
+            std::memcpy(
+                dst.data() + out_geom.scale_offset + (s.dst_row0 / 128) * out_geom.scale_row_bytes,
+                src.data() + g.scale_offset + (s.src_row0 / 128) * g.scale_row_bytes,
+                (s.nrows / 128) * g.scale_row_bytes);
+            if (!copied_tail) {
+                if (tail != shi4_tail_bytes(out_geom))
+                    throw artifact::ArtifactError("TP=2 SHI4 tail width changed under row slicing");
+                std::memcpy(dst.data() + out_geom.scale_offset + out_geom.scale_bytes,
+                            src.data() + g.scale_offset + g.scale_bytes, tail);
+                copied_tail = true;
+            }
         }
         return dst;
     }
@@ -183,6 +243,46 @@ std::vector<std::byte> build_col_sliced_parent(const artifact::Reader& reader, S
         for (std::uint64_t r = 0; r < rows; ++r) {
             std::memcpy(dst.data() + r * k_dst * wb,
                         src.data() + ((src_row0 + r) * k_src + col0) * wb, k_dst * wb);
+        }
+        return dst;
+    }
+
+    if (is_shi4_balanced_layout(g.layout)) {
+        // Column slicing halves INT4 pairs, so K must be even and both halves
+        // must stay in 128-row panel alignment for the scale plane.
+        const int domains = g.layout == QuantLayout::Shi4BalancedTwoDomains ? 2 : 1;
+        if (rows % 128 != 0 || k_dst % 128 != 0)
+            throw artifact::ArtifactError("TP=2 SHI4 col-slice requires M128/K128 alignment");
+        for (std::uint64_t r = 0; r < rows; ++r) {
+            std::memcpy(dst.data() + r * out_geom.code_bytes_per_row,
+                        src.data() + (src_row0 + r) * g.code_bytes_per_row +
+                            static_cast<std::uint64_t>(tp_rank) * out_geom.code_bytes_per_row,
+                        out_geom.code_bytes_per_row);
+        }
+        if (g.high_bytes_per_row > 0) {
+            for (std::uint64_t r = 0; r < rows; ++r) {
+                std::memcpy(dst.data() + out_geom.high_offset + r * out_geom.high_bytes_per_row,
+                            src.data() + g.high_offset + (src_row0 + r) * g.high_bytes_per_row +
+                                static_cast<std::uint64_t>(tp_rank) * out_geom.high_bytes_per_row,
+                            out_geom.high_bytes_per_row);
+            }
+        }
+        // The scale plane holds 128 output-channel scales that every column half
+        // shares, so it copies as a whole.
+        std::memcpy(dst.data() + out_geom.scale_offset,
+                    src.data() + g.scale_offset + (src_row0 / 128) * g.scale_row_bytes,
+                    out_geom.scale_bytes);
+        // The tail is column indexed: signs, then one (ci, pre) pair per domain.
+        const auto src_tail = src.data() + g.scale_offset + g.scale_bytes;
+        auto* dst_tail      = dst.data() + out_geom.scale_offset + out_geom.scale_bytes;
+        const auto word     = static_cast<std::uint64_t>(2);
+        std::memcpy(dst_tail, src_tail + col0 * word, k_dst * word);
+        for (int d = 0; d < domains; ++d) {
+            const auto src_domain = src_tail + k_src * word + d * 2 * k_src * word;
+            const auto dst_domain = dst_tail + k_dst * word + d * 2 * k_dst * word;
+            std::memcpy(dst_domain, src_domain + col0 * word, k_dst * word);
+            std::memcpy(dst_domain + k_dst * word, src_domain + k_src * word + col0 * word,
+                        k_dst * word);
         }
         return dst;
     }
