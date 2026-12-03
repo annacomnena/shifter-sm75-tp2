@@ -107,6 +107,7 @@ def test_shapes_and_double_equivalence(tokens):
         np.testing.assert_allclose(fast, y, rtol=5e-5, atol=5e-4)
         assert native.info["implementation"] in (
             "e0m3-double-v1",
+            "sm75-s4-double-v1",
             "int8-widened-double-a4-v1",
         )
 
@@ -265,7 +266,12 @@ def test_packed_int8_proposal_batches_match_blas(codec, tokens):
             assert selected.execution(tokens).startswith("compact-")
             assert selected.workspace_bytes(tokens) < ref.workspace_bytes(tokens)
         else:
-            assert selected.execution(tokens) == ref.execution(tokens)
+            # Above the compact width the selected plan and the blas reference both
+            # run channel-scaled INT8. SM75 selects a CUTLASS schedule while
+            # SM8x/SM12x select the cuBLAS path, so compare the family, not the
+            # backend name.
+            assert selected.execution(tokens).endswith("-int8-channel-v1")
+            assert ref.execution(tokens).endswith("-int8-channel-v1")
 
 
 @pytest.mark.parametrize("cap", (1, 16, 64))

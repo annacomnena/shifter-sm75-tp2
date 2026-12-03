@@ -17,6 +17,7 @@ struct Int8KvGroupedInstance {
     using Merge                     = Int8KvMergeSchedule<G::QHeads == 24 ? 256 : 64>;
 };
 
-using Int8KvTiledInstance = Int8KvTiledMmaSchedule<64, 64, 128>;
+using Int8KvTiledInstance     = Int8KvTiledMmaSchedule<64, 64, 128>;
+using Int8KvTiledSm75Instance = Int8KvTiledMmaSchedule<32, 32, 128>;
 
 } // namespace shifter_native::ops::detail

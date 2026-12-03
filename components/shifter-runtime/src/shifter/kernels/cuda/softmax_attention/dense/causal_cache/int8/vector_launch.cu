@@ -68,8 +68,10 @@ void execute_grouped(const Tensor& q, const Tensor& positions, float scale, Cach
     const auto p = make_causal_operands(q, positions, out, scale, plan.envelope.max_visible_keys);
     if (plan.query_heads == 24)
         grouped_instance<CausalD256H24Kv4>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
-    else
+    else if (plan.query_heads == 16)
         grouped_instance<CausalD256H16Kv2>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
+    else
+        grouped_instance<CausalD256H12Kv2>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
 }
 
 template <class G, int Tokens>
@@ -104,8 +106,11 @@ void execute_parallel(const CausalAttentionOperands& p, Int8KvReadView cache,
     if (plan.query_heads == 24)
         parallel_grouped<CausalD256H24Kv4, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), plan.envelope.protect_int8_query, stream);
-    else
+    else if (plan.query_heads == 16)
         parallel_grouped<CausalD256H16Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
+                                                                         partial.view(), plan.envelope.protect_int8_query, stream);
+    else
+        parallel_grouped<CausalD256H12Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), plan.envelope.protect_int8_query, stream);
 }
 
@@ -156,9 +161,13 @@ void tiled_geometry(const CausalAttentionOperands& p, Int8KvReadView cache,
                     p, cache.valid_columns, partition, partial.view(), stream);
             } else vector_tiled<G, Schedule>(p, cache, stream);
         };
-        if (p.width >= 512) launch.template operator()<Int8VectorWarpSchedule<128,64>>();
+        const int max_optin = common::device_max_optin_shared_bytes();
+        if (p.width >= 512 && max_optin >= Int8VectorWarpSchedule<128,64>::kSharedBytes)
+            launch.template operator()<Int8VectorWarpSchedule<128,64>>();
         else launch.template operator()<Int8VectorWarpSchedule<64,32>>();
-    } else if (prefer_int8_vector_wide_tile(p.width,G::QHeads,multiprocessor_count))
+    } else if (common::device_max_optin_shared_bytes() < Int8VectorTiledSchedule<64,128,64,4>::kSharedBytes)
+        vector_tiled<G,Int8VectorTiledSchedule<32,128,32,4>>(p,cache,stream);
+    else if (prefer_int8_vector_wide_tile(p.width,G::QHeads,multiprocessor_count))
         vector_tiled<G,Int8VectorTiledSchedule<128,128,32,2>>(p,cache,stream);
     else vector_tiled<G,Int8VectorTiledSchedule<64,128,64,4>>(p,cache,stream);
 }
@@ -166,7 +175,8 @@ void tiled_geometry(const CausalAttentionOperands& p, Int8KvReadView cache,
 void tiled(const CausalAttentionOperands& p, Int8KvReadView cache,
            int multiprocessor_count, MemoryArena& workspace, cudaStream_t stream) {
     if (p.query_heads==24) tiled_geometry<CausalD256H24Kv4>(p,cache,multiprocessor_count,workspace,stream);
-    else tiled_geometry<CausalD256H16Kv2>(p,cache,multiprocessor_count,workspace,stream);
+    else if (p.query_heads==16) tiled_geometry<CausalD256H16Kv2>(p,cache,multiprocessor_count,workspace,stream);
+    else tiled_geometry<CausalD256H12Kv2>(p,cache,multiprocessor_count,workspace,stream);
 }
 
 } // namespace

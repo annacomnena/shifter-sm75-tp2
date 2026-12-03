@@ -263,33 +263,41 @@ void launch_a1s1_pair(PquantOperands p,PquantDomains ds,PairOutput out,cudaStrea
 }
 void quantize_a1s1_pair(PquantOperands,PquantOperands,PquantA8Workspace,PquantA8Workspace,PquantDomains,PquantDomains,const __nv_bfloat16*,const __nv_bfloat16*,cudaStream_t);
 std::size_t pquant_a1s1_pair_bytes(int n,int m,int k,int first,int last){
- if(first>kA1s1S8TokenLimit)return 0;const int t=std::min(last,kA1s1S8TokenLimit),domains=n==4096?2:3;WorkspaceLayoutBuilder layout;
+ if(first>kA1s1S8TokenLimit)return 0;const int t=std::min(last,kA1s1S8TokenLimit),domains=(n==4096||n==2048||n==3584)?2:3;WorkspaceLayoutBuilder layout;
  if(t>8){allocate_pquant_a8(layout,n,k,t,true,domains,true);allocate_pquant_a8(layout,m,k,t,true,domains,true);}
  const auto bf16=std::size_t(domains)*2*std::min(t,8)*k*2+512;
  return std::max(layout.peak_bytes(),bf16);
 }
 void pquant_a1s1_pair(const Tensor& x,const Weight& a,const Weight& b,std::span<const Tensor> out,MemoryArena& ws,cudaStream_t stream){
  validate_pquant_weight(a);validate_pquant_weight(b);auto scope=ws.scope();auto pa=pquant_operands(x,a),pb=pquant_operands(x,b);
- const PquantDomains ad=a.n==4096?PquantDomains{2,{0,2048,0,0}}:PquantDomains{3,{0,6144,6656,0}};
- const PquantDomains bd=a.n==4096?PquantDomains{2,{0,6144,0,0}}:PquantDomains{3,{0,6144,6656,0}};
+ const bool gdn = (a.n == 4096 || a.n == 2048);
+ const PquantDomains ad = a.n == 4096 ? PquantDomains{2,{0,2048,0,0}}
+                        : a.n == 2048 ? PquantDomains{2,{0,1024,0,0}}
+                        : a.n == 3584 ? PquantDomains{2,{0,3072,0,0}}
+                                      : PquantDomains{3,{0,6144,6656,0}};
+ const PquantDomains bd = a.n == 4096 ? PquantDomains{2,{0,6144,0,0}}
+                        : a.n == 2048 ? PquantDomains{2,{0,3072,0,0}}
+                        : a.n == 3584 ? PquantDomains{2,{0,3072,0,0}}
+                                      : PquantDomains{3,{0,6144,6656,0}};
+ const int split_a = gdn ? a.n : (a.n == 3584 ? 3072 : 6144);
+ const int split_b = gdn ? (a.n == 2048 ? 3072 : 6144) : (a.n == 3584 ? 3072 : 6144);
+ const auto view=[&](int i,int off){return LinearBf16StridedOutput{static_cast<__nv_bfloat16*>(out[i].data),out[i].ne[0],off};};
+ const PairOutput ao = gdn ? PairOutput{view(0,0),view(0,0),split_a}
+                           : PairOutput{view(0,0),view(1,0),split_a};
+ const PairOutput bo = gdn ? PairOutput{view(0,split_a),view(1,0),split_b}
+                           : PairOutput{view(2,0),view(3,0),split_b};
  if(x.ne[1]>8){
   auto aa=allocate_pquant_a8(ws,a.n,a.k,x.ne[1],true,ad.count,true),ab=allocate_pquant_a8(ws,b.n,b.k,x.ne[1],true,bd.count,true);
   quantize_a1s1_pair(pa,pb,aa,ab,ad,bd,static_cast<const __nv_bfloat16*>(a.rotation_signs),static_cast<const __nv_bfloat16*>(b.rotation_signs),stream);
-  const auto view=[&](int i,int off){return LinearBf16StridedOutput{static_cast<__nv_bfloat16*>(out[i].data),out[i].ne[0],off};};
   const auto launch=[&]<int Bits>(PquantOperands p,PquantA8Workspace aw,PquantDomains ds,PairOutput dest){launch_a1s1_s8_tile<Bits,true>(p,aw,dest,LinearIdentityEpilogue{},0,p.rows,stream,ds);};
-  if(a.n==4096){launch.template operator()<4>(pa,aa,ad,{view(0,0),view(0,0),4096});launch.template operator()<5>(pb,ab,bd,{view(0,4096),view(1,0),6144});}
-  else {launch.template operator()<4>(pa,aa,ad,{view(0,0),view(1,0),6144});launch.template operator()<5>(pb,ab,bd,{view(2,0),view(3,0),6144});}
+  launch.template operator()<4>(pa,aa,ad,ao);
+  launch.template operator()<5>(pb,ab,bd,bo);
   CUDA_CHECK(cudaGetLastError());return;
  }
  auto* ax=static_cast<__nv_bfloat16*>(ws.alloc_bytes(std::size_t(ad.count)*x.ne[1]*a.k*2,256).data);
  auto* bx=static_cast<__nv_bfloat16*>(ws.alloc_bytes(std::size_t(bd.count)*x.ne[1]*b.k*2,256).data);
  rotate_prepare_a1s1_pair<<<dim3(a.k/512,x.ne[1],2),512,0,stream>>>(pa,pb,ad,bd,static_cast<const __nv_bfloat16*>(a.rotation_signs),static_cast<const __nv_bfloat16*>(b.rotation_signs),ax,bx);
  pa.x=ax;pb.x=bx;
- const auto view=[&](int i,int off){return LinearBf16StridedOutput{static_cast<__nv_bfloat16*>(out[i].data),out[i].ne[0],off};};
- const PairOutput ao = a.n == 4096 ? PairOutput{view(0,0),view(0,0),4096}
-                                   : PairOutput{view(0,0),view(1,0),6144};
- const PairOutput bo = a.n == 4096 ? PairOutput{view(0,4096),view(1,0),6144}
-                                   : PairOutput{view(2,0),view(3,0),6144};
  if(x.ne[1]<=2){
   if(x.ne[1]==1)a1s1_pair_simt_joint<1,4><<<a.n+b.n,128,0,stream>>>(pa,pb,ad,bd,ao,bo);
   else a1s1_pair_simt_joint<2,2><<<(a.n+b.n)/2,128,0,stream>>>(pa,pb,ad,bd,ao,bo);

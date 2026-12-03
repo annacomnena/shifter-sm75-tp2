@@ -135,9 +135,22 @@ sampling_store_tile_topk(unsigned long long (&keys)[S::kSamplerItemsPerThread], 
             const unsigned long long key =
                 storage.candidates[lane * kSamplerCandidateCap + position];
             const unsigned int high     = static_cast<unsigned int>(key >> 32);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+            auto mask_max = [](unsigned int m, unsigned int v) {
+                for (int d = 16; d; d >>= 1) {
+                    unsigned int p = __shfl_xor_sync(m, v, d);
+                    if (((m >> ((threadIdx.x & 31) ^ d)) & 1u) && p > v) v = p;
+                }
+                return v;
+            };
+            const unsigned int max_high = mask_max(kMergeMask, high);
+            const unsigned int low      = high == max_high ? static_cast<unsigned int>(key) : 0u;
+            const unsigned int max_low  = mask_max(kMergeMask, low);
+#else
             const unsigned int max_high = __reduce_max_sync(kMergeMask, high);
             const unsigned int low      = high == max_high ? static_cast<unsigned int>(key) : 0u;
             const unsigned int max_low  = __reduce_max_sync(kMergeMask, low);
+#endif
             const unsigned int winners =
                 __ballot_sync(kMergeMask, high == max_high && low == max_low);
             const int source = __ffs(static_cast<int>(winners)) - 1;
@@ -174,7 +187,15 @@ sampling_store_bf16_tile_topk(unsigned int (&keys)[S::kSamplerItemsPerThread], i
         int position                      = 0;
         for (int rank = 0; rank < cap; ++rank) {
             const unsigned int key     = storage.candidates[lane * kSamplerCandidateCap + position];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+            unsigned int best = key;
+            for (int d = 16; d; d >>= 1) {
+                unsigned int p = __shfl_xor_sync(kMergeMask, best, d);
+                if (((kMergeMask >> ((threadIdx.x & 31) ^ d)) & 1u) && p > best) best = p;
+            }
+#else
             const unsigned int best    = __reduce_max_sync(kMergeMask, key);
+#endif
             const unsigned int winners = __ballot_sync(kMergeMask, key == best);
             const int source           = __ffs(static_cast<int>(winners)) - 1;
             if (lane == 0) {

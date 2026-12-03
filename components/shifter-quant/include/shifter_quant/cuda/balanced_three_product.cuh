@@ -44,10 +44,7 @@ __device__ __forceinline__ void mma_s4(DotAccumulator (&c)[4], const unsigned (&
 using DotAccumulator = int;
 
 __device__ __forceinline__ void mma_s4(int (&c)[4], const unsigned (&a)[4], const unsigned (&b)[2]) {
-    asm volatile("mma.sync.aligned.m16n8k64.row.col.s32.s4.s4.s32 "
-                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-                 : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
-                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+    common::mma_s4(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[0], b[1]);
 }
 #endif
 

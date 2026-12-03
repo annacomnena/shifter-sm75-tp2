@@ -41,6 +41,8 @@ PYBIND11_MODULE(_cuda, m) {
     py::class_<RecipeOptions>(m, "RecipeOptions")
         .def(py::init<>())
         .def_readwrite("device", &RecipeOptions::device)
+        .def_readwrite("tensor_parallel", &RecipeOptions::tensor_parallel)
+        .def_readwrite("devices", &RecipeOptions::devices)
         .def_readwrite("context", &RecipeOptions::context)
         .def_readwrite("chunk", &RecipeOptions::chunk)
         .def_readwrite("capacity", &RecipeOptions::capacity)

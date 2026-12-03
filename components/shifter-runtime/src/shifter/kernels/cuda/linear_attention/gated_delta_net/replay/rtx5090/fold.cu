@@ -67,6 +67,9 @@ void dispatch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateA
     case FoldGeometryId::Layers48Heads48:
         return launch_replay_fold_fixed<FoldGeometry48x48>(records, states, rows, active_rows,
                                                            stream, convolution_only);
+    case FoldGeometryId::Layers48Heads24:
+        return launch_replay_fold_fixed<FoldGeometry48x24>(records, states, rows, active_rows,
+                                                           stream, convolution_only);
     case FoldGeometryId::Layers30Heads32:
         return launch_replay_fold_fixed<FoldGeometry30x32>(records, states, rows, active_rows,
                                                            stream, convolution_only);

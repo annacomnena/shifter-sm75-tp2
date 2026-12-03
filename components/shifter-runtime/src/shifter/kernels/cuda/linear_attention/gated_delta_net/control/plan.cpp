@@ -37,16 +37,35 @@ constexpr std::array kNormN64K2048{
 };
 
 
-static_assert(closed(kN96K5120) && closed(kN64K2048) && closed(kNormN96K5120) &&
-              closed(kNormN64K2048));
+constexpr std::array kN48K5120{
+    Route{1, 1, {Kernel::Gemv}},
+    Route{2, 8, {Kernel::SmallSplit, 8, 10}},
+    Route{9, 1024, mma(128, 8, RowMode::Merged)},
+    Route{1025, 2048, mma(128, 4, RowMode::Merged)},
+    Route{2049, 4096, mma(128, 2, RowMode::Merged)},
+    Route{4097, kLast, mma(128, 1, RowMode::Merged)},
+};
+constexpr std::array kNormN48K5120{
+    Route{1, 1, {Kernel::Gemv}},
+    Route{2, 8, {Kernel::SmallSplit, 8, 10}},
+    Route{9, 1024, mma(128, 8, RowMode::Merged)},
+    Route{1025, 2048, mma(128, 4, RowMode::Merged)},
+    Route{2049, 4096, mma(128, 2, RowMode::Merged)},
+    Route{4097, kLast, mma(128, 1, RowMode::Merged)},
+};
+
+static_assert(closed(kN96K5120) && closed(kN48K5120) && closed(kN64K2048) &&
+              closed(kNormN96K5120) && closed(kNormN48K5120) && closed(kNormN64K2048));
 
 std::span<const Route> routes(Geometry geometry, bool norm = false) {
     if (norm) {
         if (geometry.heads == 48 && geometry.input_rows == 5120) return kNormN96K5120;
+        if (geometry.heads == 24 && geometry.input_rows == 5120) return kNormN48K5120;
         if (geometry.heads == 32 && geometry.input_rows == 2048) return kNormN64K2048;
         throw std::invalid_argument("gdn_control: unsupported norm geometry");
     }
     if (geometry.heads == 48 && geometry.input_rows == 5120) return kN96K5120;
+    if (geometry.heads == 24 && geometry.input_rows == 5120) return kN48K5120;
     if (geometry.heads == 32 && geometry.input_rows == 2048) return kN64K2048;
     if (geometry.heads == 48 && geometry.input_rows == 2560) return routes_n96_k2560();
 #if SHIFTER_NATIVE_TARGET_SPARK

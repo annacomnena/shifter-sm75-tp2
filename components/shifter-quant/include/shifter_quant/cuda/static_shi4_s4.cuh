@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 #include <array>
 #include <cstddef>
+#include "shifter_quant/cuda/mma.cuh"
 namespace shifter_native::ops::detail::ampere_shi4 {
 struct Scratch { float *rot,*scale,*result; unsigned char *codes; };
 __global__ void rotate(const __nv_bfloat16* x,const __nv_bfloat16* signs,float* y,int k){
@@ -46,8 +47,7 @@ __global__ void product(Scratch s,const unsigned char* weights,const unsigned ch
   for(int col=0;col<width;col+=64){unsigned ar[4],br[2];
    for(int i=0;i<4;++i)ar[i]=load8(a,tb+group+(i%2)*8,(pass?k:0)+col+part*8+(i/2)*32,kt,t);
    for(int i=0;i<2;++i){ unsigned raw=load8(w,rb+group,col+part*8+i*32,width,n), value=0; for(int nibble=0;nibble<8;++nibble){unsigned q=(raw>>(4*nibble))&15;value|=(q==8?9:q)<<(4*nibble);} br[i]=value;}
-   asm volatile("mma.sync.aligned.m16n8k64.row.col.s32.s4.s4.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-    : "+r"(acc[0]),"+r"(acc[1]),"+r"(acc[2]),"+r"(acc[3]):"r"(ar[0]),"r"(ar[1]),"r"(ar[2]),"r"(ar[3]),"r"(br[0]),"r"(br[1]));
+   shifter_native::ops::common::mma_s4(acc[0],acc[1],acc[2],acc[3],ar[0],ar[1],ar[2],ar[3],br[0],br[1]);
   }
  }
  for(int i=0;i<4;++i){int token=tb+group+(i/2)*8,row=rb+part*2+i%2;if(token<t){float co=__bfloat162float(panels[size_t(row/128)*(128+k)+row%128]);s.result[size_t(token)*n+row]=(base[i]*s.scale[d*2*t+token]+tail[i]*s.scale[(d*2+1)*t+token])*co;}}

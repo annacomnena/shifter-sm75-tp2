@@ -40,6 +40,14 @@ static_assert(sizeof(Bf16x4Pack) == 8);
 static_assert(sizeof(Bf16x8Pack) == 16);
 
 __device__ __forceinline__ unsigned subtract_bf16x2_bits(unsigned value_bits, unsigned bias_bits) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    const float2 a = make_float2(__uint_as_float((value_bits & 0xffffu) << 16),
+                                 __uint_as_float(value_bits & 0xffff0000u));
+    const float2 b = make_float2(__uint_as_float((bias_bits & 0xffffu) << 16),
+                                 __uint_as_float(bias_bits & 0xffff0000u));
+    const __nv_bfloat162 res = __floats2bfloat162_rn(a.x - b.x, a.y - b.y);
+    return *reinterpret_cast<const unsigned*>(&res);
+#else
     union PairBits {
         __nv_bfloat162 pair;
         unsigned bits;
@@ -52,6 +60,7 @@ __device__ __forceinline__ unsigned subtract_bf16x2_bits(unsigned value_bits, un
     PairBits result;
     result.pair = __hsub2_rn(biased.pair, bias.pair);
     return result.bits;
+#endif
 }
 
 // Exact widening of the two signed bytes in the low 16 bits.
@@ -62,11 +71,16 @@ __device__ __forceinline__ unsigned int8x2_to_bf16x2_bits(unsigned values) {
 }
 
 __device__ __forceinline__ std::uint32_t pack_bf16x2(float lo, float hi) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    const __nv_bfloat162 out = __floats2bfloat162_rn(lo, hi);
+    return load_vec<std::uint32_t>(&out);
+#else
     std::uint32_t out;
     const std::uint32_t lo_bits = __float_as_uint(lo);
     const std::uint32_t hi_bits = __float_as_uint(hi);
     asm volatile("cvt.rn.bf16x2.f32 %0, %1, %2;\n" : "=r"(out) : "r"(hi_bits), "r"(lo_bits));
     return out;
+#endif
 }
 
 // Exact BF16 expansion for consumers that need FP32 operand bits, including TF32 MMA.
@@ -82,10 +96,15 @@ __device__ __forceinline__ std::uint32_t pack_f16x2(float lo, float hi) {
 }
 
 __device__ __forceinline__ std::uint32_t bf16x2_bits_to_f16x2_bits(std::uint32_t bits) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    return pack_f16x2(__uint_as_float((bits & 0xffffu) << 16),
+                      __uint_as_float(bits & 0xffff0000u));
+#else
     const __nv_bfloat162 source = load_vec<__nv_bfloat162>(&bits);
     const __half2 converted =
         __halves2half2(__half(__low2bfloat16(source)), __half(__high2bfloat16(source)));
     return load_vec<std::uint32_t>(&converted);
+#endif
 }
 
 __device__ __forceinline__ int4 bf16x8_bits_to_f16x8_bits(int4 bits) {

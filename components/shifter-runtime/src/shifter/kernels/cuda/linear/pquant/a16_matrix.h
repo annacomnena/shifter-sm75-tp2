@@ -3,7 +3,7 @@
 namespace shifter_native::ops::detail {
 inline std::size_t pquant_a16_matrix_bytes(int n,int k,int t) {
     const auto inputs=std::size_t(pquant_domain_count(n))*t*k*2;
-    return ((inputs+255)/256)*256+((n==34816||n==1024)?std::size_t(t)*(n/2)*4:0);
+    return ((inputs+255)/256)*256+((n==34816||n==17408||n==1024)?std::size_t(t)*(n/2)*4:0);
 }
 inline std::size_t pquant_a16_dense_bytes(int n,int k,int t) {
     return std::size_t(n)*k*2 + std::size_t(n)*t*4 +

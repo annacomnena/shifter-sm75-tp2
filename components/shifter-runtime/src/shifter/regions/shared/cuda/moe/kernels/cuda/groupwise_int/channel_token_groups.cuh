@@ -29,7 +29,12 @@ __device__ __forceinline__ void cached_expert_group(Matrix matrix, int row, cons
 #pragma unroll
         for (int i=0; i<Tokens; ++i) {
             if constexpr (Width == 32) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                for (int d = 16; d; d >>= 1)
+                    accum[i][r] += __shfl_xor_sync(0xffffffffu, accum[i][r], d);
+#else
                 accum[i][r]=__reduce_add_sync(0xffffffffu,accum[i][r]);
+#endif
             } else {
 #pragma unroll
                 for (int d=Width/2; d; d>>=1)

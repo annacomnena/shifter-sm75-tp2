@@ -10,7 +10,7 @@ struct PquantA4Workspace {
 };
 template<class Arena>
 PquantA4Workspace allocate_pquant_a4(Arena& ws,int n,int k,int t) {
-    const int domains=n==34816?2:1;
+    const int domains=(n==34816||n==17408)?2:1;
     const auto bytes=[&](std::size_t count){return ws.alloc_bytes(count,256).data;};
     PquantA4Workspace a{};
     a.activation=static_cast<std::uint8_t*>(bytes(std::size_t(domains)*t*k/2));

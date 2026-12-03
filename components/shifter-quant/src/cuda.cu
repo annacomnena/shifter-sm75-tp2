@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "cuda_internal.cuh"
 #include "e0m3_internal.cuh"
+#if SHIFTER_QUANT_HAS_SM75_CUTLASS
+#include "sm75_cutlass.h"
+#endif
 #include "shifter_quant/cuda.h"
 #include <algorithm>
 #include <climits>
@@ -48,6 +51,7 @@ struct shq_cuda_plan {
     std::vector<PreparedSHI> prepared;
     cublasHandle_t blas = nullptr;
     E0Function e0 = nullptr;
+    bool sm75_s4 = false, sm75_s8 = false;
     bool shared_g8_prep = false, shared_a8_prep = false;
     TripleGemm double_gemm = nullptr, triple_gemm = nullptr, small_triple_gemm = nullptr, token_q2_gemm = nullptr;
 #ifdef __linux__
@@ -367,7 +371,13 @@ __device__ int group_code(const unsigned char *p, int index, DeviceCodec c) {
     int r = field(block, (index & (c.block_elements - 1)) >> c.group_log, c.group_bits);
     return c.group_signed ? signed_code(r, c.group_bits) : r;
 }
-__device__ unsigned nibble(int q) { return unsigned(min(7, abs(q)) | (q < 0 ? 8 : 0)); }
+template <bool TwoComp = false>
+__device__ unsigned nibble(int q) {
+    if constexpr (TwoComp)
+        return unsigned(max(-7, min(7, q)) & 15);
+    else
+        return unsigned(min(7, abs(q)) | (q < 0 ? 8 : 0));
+}
 template <int Bits, int Group, int Append, int Shift, bool Signed, bool Saturate>
 __device__ __forceinline__ void unpack_eight(const unsigned char *packed, int index,
                                              int (&values)[8]) {
@@ -464,6 +474,16 @@ __device__ __forceinline__ uint2 sq4_eight_int8(const unsigned char* packed, int
     const unsigned state = (block[16] >> (local / 4)) & 3u;
     return {sq4_four_int8(unsigned(q[0]) | (unsigned(q[1]) << 8), state),
             sq4_four_int8(unsigned(q[2]) | (unsigned(q[3]) << 8), state)};
+}
+__global__ void decode_sq4_fast(const unsigned char *packed, signed char *out,
+                                int begin, int elements, int padded) {
+    int index = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (index >= padded)
+        return;
+    uint2 v{};
+    if (index < elements)
+        v = sq4_eight_int8(packed, begin + index);
+    *reinterpret_cast<uint2 *>(out + index) = v;
 }
 // Each thread expands one G8 field and writes a single aligned INT8 vector.
 template <int Variant>
@@ -615,6 +635,7 @@ __global__ void pack_q2_mma(const unsigned char *bank,uint2 *out,DeviceCodec c,i
     }
     out[i]=pair;
 }
+template <bool TwoComp = false>
 __global__ void shi_weights(const unsigned char *p, unsigned char *base, unsigned char *group,
                             int begin, int n, int padded, int k, int kc, DeviceCodec c) {
     int index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -628,7 +649,7 @@ __global__ void shi_weights(const unsigned char *p, unsigned char *base, unsigne
                 int shift = state >> 3, correction = (state & 7) << shift;
                 q = q * (1 << shift) + (correction >> 3);
             }
-            word |= nibble(q) << (4 * j);
+            word |= nibble<TwoComp>(q) << (4 * j);
         }
         base[index] = word;
     }
@@ -643,15 +664,20 @@ __global__ void shi_weights(const unsigned char *p, unsigned char *base, unsigne
                 r = ((r & 7) << (r >> 3)) & 7;
             else if (!c.group_signed && c.group_bits == 4)
                 r = __float2int_rn(r * 0.5f);
-            word |= nibble(r) << (4 * j);
+            word |= nibble<TwoComp>(r) << (4 * j);
         }
         group[index] = word;
     }
 }
+template <bool TwoComp = false>
 __device__ int unpack_e0(const unsigned char *p, int i) {
     unsigned v = (p[i / 2] >> (4 * (i % 2))) & 15;
-    return (v & 8) ? -int(v & 7) : int(v & 7);
+    if constexpr (TwoComp)
+        return (v & 8) ? int(v) - 16 : int(v);
+    else
+        return (v & 8) ? -int(v & 7) : int(v & 7);
 }
+template <bool TwoComp = false>
 __global__ void weight_sums(const unsigned char *base, unsigned char *out, float *scales, int k,
                             int kc, int group) {
     __shared__ float peaks[256], scale;
@@ -661,7 +687,7 @@ __global__ void weight_sums(const unsigned char *base, unsigned char *out, float
     for (int g = tid; g < k / group; g += 256) {
         int sum = 0;
         for (int j = 0; j < group; ++j)
-            sum += unpack_e0(q, g * group + j);
+            sum += unpack_e0<TwoComp>(q, g * group + j);
         maximum = fmaxf(maximum, fabsf(float(sum)));
     }
     peaks[tid] = maximum;
@@ -682,9 +708,9 @@ __global__ void weight_sums(const unsigned char *base, unsigned char *out, float
             int g = 2 * pair + j, sum = 0;
             if (g < k / group)
                 for (int x = 0; x < group; ++x)
-                    sum += unpack_e0(q, g * group + x);
+                    sum += unpack_e0<TwoComp>(q, g * group + x);
             int code = max(-7, min(7, __float2int_rn(sum / scale)));
-            word |= nibble(code) << (4 * j);
+            word |= nibble<TwoComp>(code) << (4 * j);
         }
         out[size_t(row) * kc / 2 + pair] = word;
     }
@@ -1029,12 +1055,16 @@ __global__ void prepare_g8_registers(const void *input, int dtype, const uint16_
     }
 }
 
+template <bool TwoComp = false>
 __global__ void a4_pack(const signed char *a, unsigned char *out, int k, int tokens) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= tokens * k / 2)
         return;
     int x = a[2 * i], y = a[2 * i + 1];
-    out[i] = unsigned(abs(x) | (x < 0 ? 8 : 0)) | unsigned(abs(y) | (y < 0 ? 8 : 0)) << 4;
+    if constexpr (TwoComp)
+        out[i] = unsigned(x & 15) | (unsigned(y & 15) << 4);
+    else
+        out[i] = unsigned(abs(x) | (x < 0 ? 8 : 0)) | unsigned(abs(y) | (y < 0 ? 8 : 0)) << 4;
 }
 __global__ void group_sum(const float *z, float *output, int k, int kc, int tokens, int group) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1326,10 +1356,20 @@ static shq_status create_impl(const shq_matrix_view *m, const shq_cuda_options *
         if (o->implementation == 2 && !p->e0) {
             return SHQ_UNSUPPORTED;
         }
+#if SHIFTER_QUANT_HAS_SM75_CUTLASS
+        if (!p->e0 && prop.major == 7 && prop.minor == 5 && o->implementation != 1 &&
+            o->implementation != 3 && shq_detail::sm75_cutlass_available()) {
+            if (p->activation == 4 && p->k % 32 == 0)
+                p->sm75_s4 = true;
+            if (p->k % 16 == 0)
+                p->sm75_s8 = true;
+        }
+#endif
         if (p->activation == 4) {
             const char *names[] = {"single", "double", "triple"};
-            p->implementation = std::string(p->e0 ? "e0m3-" : "int8-widened-") +
-                                names[p->passes - 1] + (p->e0 ? "-v1" : "-a4-v1");
+            p->implementation =
+                std::string(p->e0 ? "e0m3-" : p->sm75_s4 ? "sm75-s4-" : "int8-widened-") +
+                names[p->passes - 1] + ((p->e0 || p->sm75_s4) ? "-v1" : "-a4-v1");
         }
         if (p->activation == 4) {
             int k = p->k, kc = (k / p->codec.group + 63) & ~63;
@@ -1349,8 +1389,13 @@ static shq_status create_impl(const shq_matrix_view *m, const shq_cuda_options *
                     (p->passes == 3 && (!allocate((void **)&w.sums, size_t(np) * kc / 2) ||
                                         !allocate((void **)&w.sum_scale, size_t(np) * 4))))
                     return SHQ_OUT_OF_MEMORY;
-                shi_weights<<<(std::max(np * k / 2, np * kc / 2) + 255) / 256, 256>>>(
-                    p->packed, w.base, w.correction, int(seg.row_begin), n, np, k, kc, p->codec);
+                if (p->sm75_s4) {
+                    shi_weights<true><<<(std::max(np * k / 2, np * kc / 2) + 255) / 256, 256>>>(
+                        p->packed, w.base, w.correction, int(seg.row_begin), n, np, k, kc, p->codec);
+                } else {
+                    shi_weights<false><<<(std::max(np * k / 2, np * kc / 2) + 255) / 256, 256>>>(
+                        p->packed, w.base, w.correction, int(seg.row_begin), n, np, k, kc, p->codec);
+                }
                 if (p->token_q2_gemm && p->variant == 10 && p->passes == 3 &&
                     n%16 == 0 && k%128 == 0 && kc%128 == 0 && k >= 1024) {
                     // Optional decode layout. Existing prepared weights are sufficient
@@ -1361,8 +1406,12 @@ static shq_status create_impl(const shq_matrix_view *m, const shq_cuda_options *
                     else
                         cudaGetLastError();
                 }
-                if (p->passes == 3)
-                    weight_sums<<<np, 256>>>(w.base, w.sums, w.sum_scale, k, kc, p->codec.group);
+                if (p->passes == 3) {
+                    if (p->sm75_s4)
+                        weight_sums<true><<<np, 256>>>(w.base, w.sums, w.sum_scale, k, kc, p->codec.group);
+                    else
+                        weight_sums<false><<<np, 256>>>(w.base, w.sums, w.sum_scale, k, kc, p->codec.group);
+                }
             }
             if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(nullptr) != cudaSuccess)
                 return SHQ_UNSUPPORTED;
@@ -1465,7 +1514,8 @@ Scratch layout(const shq_cuda_plan *p, size_t tokens, void *memory, int active) 
     s.counts = (int *)take(a16 ? 0 : t * 4);
     s.indices = (int *)take(a16 ? 0 : t * p->cap * 4);
     s.values = (float *)take(a16 ? 0 : t * p->cap * 4);
-    s.acc = take((!a4 && !compact) || (a4 && !p->e0) ? t * n * 4 : 0);
+    bool native_a4 = p->e0 || p->sm75_s4;
+    s.acc = take((!a4 && !compact) || (a4 && !native_a4) ? t * n * 4 : 0);
     s.aa4 = (unsigned char *)take(a4 ? t * k / 2 : 0);
     s.ac4 = (unsigned char *)take(a4 && p->passes >= 2 ? t * kc / 2 : 0);
     s.sum = (float *)take(a4 && p->passes >= 2 ? t * kc * 4 : 0);
@@ -1473,11 +1523,11 @@ Scratch layout(const shq_cuda_plan *p, size_t tokens, void *memory, int active) 
     s.correction_scale = (float *)take(a4 && p->passes >= 2 ? t * 4 : 0);
     s.base_acc = (float *)take(a4 ? t * n * 4 : 0);
     s.correction_acc = (float *)take(a4 && p->passes >= 2 ? t * n * 4 : 0);
-    s.wi4 = (signed char *)take(a4 && !p->e0 ? n * k : 0);
-    s.wic4 = (signed char *)take(a4 && p->passes >= 2 && !p->e0 ? n * kc : 0);
+    s.wi4 = (signed char *)take(a4 && !native_a4 ? n * k : 0);
+    s.wic4 = (signed char *)take(a4 && p->passes >= 2 && !native_a4 ? n * kc : 0);
     bool triple = a4 && p->passes == 3;
     s.u = (signed char *)take(triple ? t * kc : 0);
-    s.wis = (signed char *)take(triple && !p->e0 ? n * kc : 0);
+    s.wis = (signed char *)take(triple && !native_a4 ? n * kc : 0);
     s.au4 = (unsigned char *)take(triple ? t * kc / 2 : 0);
     s.extra_acc = (float *)take(triple ? t * n * 4 : 0);
     return s;
@@ -1509,7 +1559,9 @@ static shq_status execution_impl(const shq_cuda_plan *p, size_t tokens, const ch
         return SHQ_OK;
     }
     bool compact = use_compact_linear(p, tokens, active);
-    *result = active == 8 ? (compact ? "compact-int8-channel-v1" : "cublas-int8-channel-v1")
+    *result = active == 8 ? (compact ? "compact-int8-channel-v1"
+                                     : p->sm75_s8 ? "cutlass-sm75-int8-channel-v1"
+                                                  : "cublas-int8-channel-v1")
               : p->major >= 8    ? (compact ? "compact-bf16-channel-v1" : "cublas-bf16-channel-v1")
                                  : (compact ? "compact-fp16-channel-v1" : "cublas-fp16-channel-v1");
     return SHQ_OK;
@@ -1582,7 +1634,7 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
         if (active == 4) {
             wa4 = prepared_weights->base;
             wc4 = prepared_weights->correction;
-            if (!p->e0) {
+            if (!p->e0 && !p->sm75_s4) {
                 expand_e0<<<(np * k + 255) / 256, 256, 0, stream>>>(wa4, wi4, np * k);
                 if (p->passes >= 2)
                     expand_e0<<<(np * kc + 255) / 256, 256, 0, stream>>>(wc4, wic4, np * kc);
@@ -1590,6 +1642,9 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
                     expand_e0<<<(np * kc + 255) / 256, 256, 0, stream>>>(prepared_weights->sums,
                                                                          scratch.wis, np * kc);
             }
+        } else if (active == 8 && !compact && p->variant == 2) {
+            int blocks = (np * k / 8 + 255) / 256;
+            decode_sq4_fast<<<blocks, 256, 0, stream>>>(p->packed, w, begin * k, n * k, np * k);
         } else if (active == 8 && !compact && p->variant >= 9 && p->variant <= 12) {
             int blocks = (np * k / 8 + 255) / 256;
             if (p->variant == 11)
@@ -1777,11 +1832,17 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
                 } else if (p->passes == 3) {
                     triple_input<<<t, 256, 0, stream>>>(z, a, scratch.u, sum, scales, k, kc,
                                                         p->codec.group, p->activation_append, clip);
-                    a4_pack<<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(scratch.u, scratch.au4,
-                                                                          kc, t);
+                    if (p->sm75_s4)
+                        a4_pack<true><<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(scratch.u, scratch.au4, kc, t);
+                    else
+                        a4_pack<false><<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(scratch.u, scratch.au4, kc, t);
                 }
-                if (!double_prep && !packed_g8)
-                    a4_pack<<<(t * k / 2 + 255) / 256, 256, 0, stream>>>(a, aa4, k, t);
+                if (!double_prep && !packed_g8) {
+                    if (p->sm75_s4)
+                        a4_pack<true><<<(t * k / 2 + 255) / 256, 256, 0, stream>>>(a, aa4, k, t);
+                    else
+                        a4_pack<false><<<(t * k / 2 + 255) / 256, 256, 0, stream>>>(a, aa4, k, t);
+                }
                 if (!double_prep && !packed_g8 && p->passes >= 2) {
                     if (p->passes != 3)
                         group_sum<<<(t * kc + 255) / 256, 256, 0, stream>>>(z, sum, k, kc, t,
@@ -1789,7 +1850,10 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
                     quantize_input<<<t, 256, 0, stream>>>(sum, aqc, nullptr, correction_scale,
                                                           indices, counts, values, kc, t, 7, clip,
                                                           0, bf);
-                    a4_pack<<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(aqc, ac4, kc, t);
+                    if (p->sm75_s4)
+                        a4_pack<true><<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(aqc, ac4, kc, t);
+                    else
+                        a4_pack<false><<<(t * kc / 2 + 255) / 256, 256, 0, stream>>>(aqc, ac4, kc, t);
                 }
                 auto triple = (t <= 8 || t == 16 || t == 32) && n == np && k >= 1024
                                   ? p->small_triple_gemm
@@ -1830,6 +1894,10 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
                                int extent) {
                     if (p->e0)
                         return p->e0(pa, pw, result, t, np, extent, stream) == 0;
+#if SHIFTER_QUANT_HAS_SM75_CUTLASS
+                    if (p->sm75_s4)
+                        return shq_detail::sm75_s4_gemm(pa, pw, result, t, np, extent, stream);
+#endif
                     auto bs =
                         cublasGemmEx(p->blas, CUBLAS_OP_T, CUBLAS_OP_N, np, t, extent, &ione, iw,
                                      CUDA_R_8I, extent, ia, CUDA_R_8I, extent, &izero, acc,
@@ -1861,11 +1929,19 @@ static shq_status run_impl(shq_cuda_plan *p, const void *x, shq_dtype dtype, siz
                         compact_dot(false);
                     continue;
                 }
-                blas_status = cublasGemmEx(p->blas, CUBLAS_OP_T, CUBLAS_OP_N, np, t, k, &ione, w,
-                                           CUDA_R_8I, k, a, CUDA_R_8I, k, &izero, acc, CUDA_R_32I,
-                                           np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
-                if (blas_status != CUBLAS_STATUS_SUCCESS)
-                    return SHQ_UNSUPPORTED;
+#if SHIFTER_QUANT_HAS_SM75_CUTLASS
+                if (p->sm75_s8) {
+                    if (!shq_detail::sm75_s8_gemm(a, w, (int *)acc, t, np, k, stream))
+                        return SHQ_UNSUPPORTED;
+                } else
+#endif
+                {
+                    blas_status = cublasGemmEx(p->blas, CUBLAS_OP_T, CUBLAS_OP_N, np, t, k, &ione, w,
+                                               CUDA_R_8I, k, a, CUDA_R_8I, k, &izero, acc, CUDA_R_32I,
+                                               np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
+                    if (blas_status != CUBLAS_STATUS_SUCCESS)
+                        return SHQ_UNSUPPORTED;
+                }
                 finish<<<(t * n + 255) / 256, 256, 0, stream>>>(
                     (int *)acc, (float *)acc, out, w, p->co, scales, indices, counts, values, n, np,
                     k, t, p->n, begin, p->cap, false);

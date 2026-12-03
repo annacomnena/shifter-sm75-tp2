@@ -7,12 +7,12 @@
 #include <cuda_bf16.h>
 
 namespace shifter_native::ops::detail::gdn_control {
-template <int Tile, int Threads>
+template <int Tile, int Threads, int H = 48>
 __global__ __launch_bounds__(Threads) void norm_simt_kernel(
     const __nv_bfloat16* x, const __nv_bfloat16* nw, const __nv_bfloat16* aw,
     const __nv_bfloat16* bw, const float* alog, const float* bias, __nv_bfloat16* h, float* g,
     float* beta, int tokens, float eps) {
-    constexpr int D = 5120, H = 48, Warps = Threads / 32;
+    constexpr int D = 5120, Warps = Threads / 32;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, head = blockIdx.x,
               first = blockIdx.y * Tile;
     float aa[Tile]{}, bb[Tile]{}, ss[Tile]{};

@@ -117,7 +117,33 @@ void pquant_bf16_blas(const __nv_bfloat16* weight,const __nv_bfloat16* input,flo
                      int n,int k,int t,int ld,void* workspace,cudaStream_t stream) {
     packed_blas::bf16_product(prepared_blas().value,weight,input,output,n,k,t,ld,workspace,stream);
 }
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+bool sm75_s8_gemm_strided(const signed char* a, int lda, const signed char* w, int ldb,
+                          std::int32_t* out, int ldc, int m, int n, int k, cudaStream_t stream);
+#endif
+
 void pquant_s8_blas(PquantOperands p,PquantA8Workspace a,cudaStream_t stream,const PquantDomains* explicit_domains) {
+    const auto domains = explicit_domains ? *explicit_domains : pquant_domains(p.rows,a.shared_input_scales);
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+    if (!a.transposed) {
+        bool all_ok = true;
+        for (int d = 0; d < domains.count; ++d) {
+            const int lo = domains.begin[d];
+            const int hi = d + 1 < domains.count ? domains.begin[d + 1] : p.rows;
+            if (!sm75_s8_gemm_strided(
+                    a.codes + std::int64_t(d) * p.tokens * p.k, p.k,
+                    reinterpret_cast<const signed char*>(p.codes) + std::int64_t(lo) * p.k, p.k,
+                    a.accum + lo, p.rows, p.tokens, hi - lo, p.k, stream)) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (all_ok) {
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
+#endif
     // The native executor binds this thread to its device and warms Ops before graph capture.
     auto &handle = prepared_blas();
     packed_blas::begin_s8(handle.value, p, a, stream);
@@ -126,7 +152,6 @@ void pquant_s8_blas(PquantOperands p,PquantA8Workspace a,cudaStream_t stream,con
         int32_tma(p,a,stream);CUDA_CHECK(cudaGetLastError());return;
     }
     #endif
-    const auto domains = explicit_domains ? *explicit_domains : pquant_domains(p.rows,a.shared_input_scales);
     packed_blas::s8_product(handle.value, SHIFTER_NATIVE_TARGET_RTX5090, prepared_lt, p, a, domains, stream);
     CUDA_CHECK(cudaGetLastError());
 }

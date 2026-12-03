@@ -24,7 +24,14 @@ __device__ __forceinline__ uint4 channel_g16_bf16_eight(
   const unsigned raw=(v&((1u<<Bits)-1))|(((v>>Bits)&((1u<<Bits)-1))<<16);
   const unsigned bits=(raw^((1u<<(Bits-1))*0x00010001u))|0x43004300u;
   const auto base=__hsub2(*reinterpret_cast<const __nv_bfloat162*>(&bits),*reinterpret_cast<const __nv_bfloat162*>(&bias));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+  const float2 fb=__bfloat1622float2(base);
+  const float2 fg=__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&gains));
+  const float2 fo=__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&offsets));
+  const auto value=__floats2bfloat162_rn(fmaf(fb.x,fg.x,fo.x),fmaf(fb.y,fg.y,fo.y));
+#else
   const auto value=__hfma2(base,*reinterpret_cast<const __nv_bfloat162*>(&gains),*reinterpret_cast<const __nv_bfloat162*>(&offsets));
+#endif
   result[i]=*reinterpret_cast<const unsigned*>(&value);
  }
  return make_uint4(result[0],result[1],result[2],result[3]);

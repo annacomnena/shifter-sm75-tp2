@@ -1,4 +1,5 @@
 #include "shifter/kernels/cuda/softmax_attention/dense/causal_cache/bf16/plan.h"
+#include "shifter/kernels/cuda/common/host/launch.h"
 #include "shifter/kernels/cuda/softmax_attention/kernels/causal/operands.h"
 #include "shifter/kernels/cuda/softmax_attention/kernels/causal/partition.h"
 #include <algorithm>
@@ -12,8 +13,8 @@ constexpr int kGroupedPrefillMaxWidth = 256;
 Bf16KvCausalPlan select_bf16_kv_causal_plan(int heads, int width, int batch,
                                             CausalAttentionExecutionEnvelope envelope,
                                             int multiprocessor_count) {
-    if (multiprocessor_count <= 0 || (heads != 24 && heads != 16) || width < 1 || batch < 1 ||
-        batch > 8 || (batch > 1 && width > 16) || envelope.min_visible_keys == 0 ||
+    if (multiprocessor_count <= 0 || (heads != 24 && heads != 16 && heads != 12) || width < 1 ||
+        batch < 1 || batch > 8 || (batch > 1 && width > 16) || envelope.min_visible_keys == 0 ||
         envelope.min_visible_keys > envelope.max_visible_keys ||
         envelope.max_visible_keys > kCausalAttentionMaximumVisibleKeys)
         throw std::invalid_argument("BF16 attention: invalid plan inputs");
@@ -22,9 +23,11 @@ Bf16KvCausalPlan select_bf16_kv_causal_plan(int heads, int width, int batch,
     const int visible   = envelope.max_visible_keys;
     if (width > kGroupedPrefillMaxWidth) {
         const auto instance =
-            heads == 16 && width >= 1024 && width % 128 == 0 && visible - width >= 8192
-                ? Bf16KvInstance::Tiled128
-                : Bf16KvInstance::Tiled64;
+            common::device_max_optin_shared_bytes() < 98304
+                ? Bf16KvInstance::Tiled32
+                : (heads == 16 && width >= 1024 && width % 128 == 0 && visible - width >= 8192
+                       ? Bf16KvInstance::Tiled128
+                       : Bf16KvInstance::Tiled64);
         return {instance, {}, heads, width, batch, envelope};
     }
     const int rows                  = width * group;

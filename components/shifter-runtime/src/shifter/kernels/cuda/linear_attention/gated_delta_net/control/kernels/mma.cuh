@@ -27,7 +27,7 @@ struct MmaGeometry {
     static constexpr int shared_bytes =
         kStages * (BlockN * kBlockK + (Paired ? 2 : 1) * kBlockM * kBlockK) * sizeof(__nv_bfloat16);
     static_assert(BlockN == 64 || BlockN == 128);
-    static_assert(Heads % kBlockM == 0);
+    static_assert((Paired ? Heads : 2 * Heads) % kBlockM == 0);
     static_assert(Hidden % kBlockK == 0);
 };
 

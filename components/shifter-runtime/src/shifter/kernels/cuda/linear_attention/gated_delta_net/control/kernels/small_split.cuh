@@ -7,11 +7,11 @@
 #include <cuda_bf16.h>
 
 namespace shifter_native::ops::detail::gdn_control {
-inline constexpr int kHeads = 48, kHidden = 5120, kLogicalRows = 96;
+inline constexpr int kHidden = 5120;
 inline constexpr int kSmallTMax = 8, kSmallTKSlice = 512, kSmallTSplits = 10;
 inline constexpr int kSmallTRowsPerBlock = 4, kSmallTThreads = 128;
 
-template <int TokenTile, int KSlice, int RowsPerBlock>
+template <int TokenTile, int KSlice, int RowsPerBlock, int Heads = 48>
 __global__ void small_partial_kernel(const __nv_bfloat16* __restrict__ x,
                                      const __nv_bfloat16* __restrict__ a_weight,
                                      const __nv_bfloat16* __restrict__ b_weight,
@@ -19,6 +19,7 @@ __global__ void small_partial_kernel(const __nv_bfloat16* __restrict__ x,
     static_assert(TokenTile == kSmallTMax, "small-T token tile is fixed to 8");
     static_assert(KSlice == kSmallTKSlice, "small-T K split is fixed to 512");
     static_assert(RowsPerBlock == kSmallTRowsPerBlock, "small-T rows/block mismatch");
+    constexpr int kLogicalRows = 2 * Heads;
     constexpr int kVecsPerCol = KSlice / 8;
 
     __shared__ __align__(16) __nv_bfloat16 x_sh[TokenTile][KSlice];
@@ -43,8 +44,8 @@ __global__ void small_partial_kernel(const __nv_bfloat16* __restrict__ x,
 
     const int logical_row = static_cast<int>(blockIdx.x) * RowsPerBlock + warp;
     if (logical_row >= kLogicalRows) { return; }
-    const bool is_b = logical_row >= kHeads;
-    const int row   = is_b ? logical_row - kHeads : logical_row;
+    const bool is_b = logical_row >= Heads;
+    const int row   = is_b ? logical_row - Heads : logical_row;
     const __nv_bfloat16* wrow =
         (is_b ? b_weight : a_weight) + static_cast<std::int64_t>(row) * kHidden + k0;
 
@@ -92,27 +93,29 @@ __global__ void small_partial_kernel(const __nv_bfloat16* __restrict__ x,
     }
 }
 
+template <int Heads = 48>
 __global__ void small_reduce_kernel(const float* __restrict__ partial,
                                     const float* __restrict__ A_log,
                                     const float* __restrict__ dt_bias, float* __restrict__ g,
                                     float* __restrict__ beta, std::int32_t t) {
+    constexpr int logical_rows = 2 * Heads;
     const int i =
         static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
-    const int elems = kHeads * t;
+    const int elems = Heads * t;
     if (i >= elems) { return; }
 
-    const int row   = i % kHeads;
-    const int token = i / kHeads;
+    const int row   = i % Heads;
+    const int token = i / Heads;
     float acc_a     = 0.0f;
     float acc_b     = 0.0f;
 #pragma unroll
     for (int split = 0; split < kSmallTSplits; ++split) {
-        const std::int64_t base = (static_cast<std::int64_t>(split) * t + token) * kLogicalRows;
+        const std::int64_t base = (static_cast<std::int64_t>(split) * t + token) * logical_rows;
         acc_a += partial[base + row];
-        acc_b += partial[base + kHeads + row];
+        acc_b += partial[base + Heads + row];
     }
 
-    const std::int64_t out_index = static_cast<std::int64_t>(token) * kHeads + row;
+    const std::int64_t out_index = static_cast<std::int64_t>(token) * Heads + row;
     const float sp               = common::softplus(acc_a + dt_bias[row]);
     g[out_index]                 = -expf(A_log[row]) * sp;
     beta[out_index]              = common::sigmoid(acc_b);

@@ -56,7 +56,8 @@ Geometry describe_profile(const ProjectionProfile& weights) {
     const auto& a = weights.first;
     require(valid_linear_policy(a.policy), "invalid activation permission");
     if (!weights.second) {
-        bool supported = (a.n == 96 && (a.k == 5120 || a.k == 2560)) || (a.n == 64 && a.k == 2048);
+        bool supported = (a.n == 96 && (a.k == 5120 || a.k == 2560)) ||
+                         (a.n == 48 && a.k == 5120) || (a.n == 64 && a.k == 2048);
 #if SHIFTER_NATIVE_TARGET_SPARK
         supported = supported || (a.n == 48 && a.k == 2560);
 #endif
@@ -64,10 +65,12 @@ Geometry describe_profile(const ProjectionProfile& weights) {
         return {a.n / 2, a.k};
     }
     const auto& b = *weights.second;
-    require(a.qtype == QType::BF16 && b.qtype == QType::BF16 && a.n == 48 && a.k == 5120 &&
-                b.n == 48 && b.k == 5120,
+    const bool paired_supported =
+        (a.n == 48 && a.k == 5120 && b.n == 48 && b.k == 5120) ||
+        (a.n == 24 && a.k == 5120 && b.n == 24 && b.k == 5120);
+    require(a.qtype == QType::BF16 && b.qtype == QType::BF16 && paired_supported,
             "unsupported paired geometry");
-    return {48, 5120};
+    return {a.n, a.k};
 }
 
 Weights describe_weights(const ProjectionWeights& weights) {
@@ -78,8 +81,8 @@ Weights describe_weights(const ProjectionWeights& weights) {
         return {geometry, &w, nullptr};
     }
     const auto& pair = std::get<PairedProjectionWeights>(weights);
-    describe_matrix(pair.first, 48, 5120);
-    describe_matrix(pair.second, 48, 5120);
+    describe_matrix(pair.first, pair.first.n, pair.first.k);
+    describe_matrix(pair.second, pair.second.n, pair.second.k);
     return {geometry, &pair.first, &pair.second};
 }
 
@@ -114,12 +117,14 @@ void validate_norm(const Tensor& x, const Tensor& weight, float eps, Geometry ge
 
 void validate_control(const Tensor& a, const Tensor& b, const Tensor& a_log, const Tensor& dt_bias,
                       GdnControlOutputs out) {
-    matrix(a, DType::BF16, 48, a.ne[1], true, 2);
-    matrix(b, DType::BF16, 48, a.ne[1], true, 2);
-    matrix(out.g, DType::FP32, 48, a.ne[1], true, 2);
-    matrix(out.beta, DType::FP32, 48, a.ne[1], true, 2);
-    vector(a_log, DType::FP32, 48, a.ne[1] != 0);
-    vector(dt_bias, DType::FP32, 48, a.ne[1] != 0);
+    const std::int32_t heads = a.ne[0];
+    require(heads == 48 || heads == 24, "gdn_control: unsupported head count");
+    matrix(a, DType::BF16, heads, a.ne[1], true, 2);
+    matrix(b, DType::BF16, heads, a.ne[1], true, 2);
+    matrix(out.g, DType::FP32, heads, a.ne[1], true, 2);
+    matrix(out.beta, DType::FP32, heads, a.ne[1], true, 2);
+    vector(a_log, DType::FP32, heads, a.ne[1] != 0);
+    vector(dt_bias, DType::FP32, heads, a.ne[1] != 0);
 }
 
 void validate_storage(const Weights* weights, std::span<const Tensor* const> tensors,

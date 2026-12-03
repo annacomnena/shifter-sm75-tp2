@@ -4,15 +4,24 @@
 #include "shifter/recipes/types/cuda/native/core/layout.h"
 #include <cstdlib>
 namespace shifter_native::ops::detail {
-inline int pquant_domain_count(int rows) { return rows==34816||rows==16384||rows==12288||rows==1024 ? 2 : rows==14336||rows==9216 ? 4 : 1; }
+inline int pquant_domain_count(int rows) {
+    return rows == 34816 || rows == 17408 || rows == 16384 || rows == 12288 ||
+                   rows == 8192 || rows == 1024
+               ? 2
+           : rows == 14336 || rows == 9216 || rows == 7168 ? 4
+                                                           : 1;
+}
 inline PquantDomains pquant_domains(int rows, bool shared_input_scales = false) {
     if (shared_input_scales) return {};
-    if(rows==1024)return {2,{0,512,0,0}};
-    if(rows==12288)return {2,{0,8192,0,0}};
-    if(rows==9216)return {4,{0,4096,4608,8704}};
-    if(rows==34816)return {2,{0,17408,0,0}};
-    if(rows==16384)return {2,{0,10240,0,0}};
-    if(rows==14336)return {4,{0,6144,7168,13312}};
+    if (rows == 1024) return {2, {0, 512, 0, 0}};
+    if (rows == 8192) return {2, {0, 5120, 0, 0}};
+    if (rows == 12288) return {2, {0, 8192, 0, 0}};
+    if (rows == 7168) return {4, {0, 3072, 3584, 6656}};
+    if (rows == 9216) return {4, {0, 4096, 4608, 8704}};
+    if (rows == 17408) return {2, {0, 8704, 0, 0}};
+    if (rows == 34816) return {2, {0, 17408, 0, 0}};
+    if (rows == 16384) return {2, {0, 10240, 0, 0}};
+    if (rows == 14336) return {4, {0, 6144, 7168, 13312}};
     return {};
 }
 // Prepared execution selects this policy on its host thread before dispatch.
@@ -25,9 +34,9 @@ inline bool pquant_a8_dense_product(int rows,int k,int tokens) {
     // Large-K dense projections cross over earlier than the compact expert shapes.
     if(tokens>=128 || (k>=5120 && tokens>=33))return true;
     if((k==2048 || k==512 || k==4096) && tokens>=17)return true;
-    if(rows==5120 && (k==6144 || k==17408))return tokens>=17;
-    if(rows==16384 && k==5120)return tokens>=32;
-    if(rows==34816 && k==5120)return tokens>32;
+    if(rows==5120 && (k==3072 || k==6144 || k==8704 || k==17408))return tokens>=17;
+    if((rows==8192 || rows==16384) && k==5120)return tokens>=32;
+    if((rows==17408 || rows==34816) && k==5120)return tokens>32;
     return false;
 }
 // Both modes share dense products, dispatch, and native output boundaries.

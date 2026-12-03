@@ -98,16 +98,19 @@ void gated_delta_net_replay_commit_and_record(
     const Tensor& committed_columns,
     GdnRecurrenceRecords records, Tensor& out, CudaExecutionView execution) {
     constexpr const char* op = "gated_delta_net_replay_commit_and_record";
-    if (q.ne[1] != 16 || v.ne[1] != 48 || q.ne[2] != 4 || !valid_columns.data)
+    if (((q.ne[1] != 16 || v.ne[1] != 48) && (q.ne[1] != 8 || v.ne[1] != 24)) ||
+        q.ne[2] != 4 || !valid_columns.data)
         throw std::invalid_argument(std::string(op) + ": unsupported verification geometry");
+    const auto qk_heads    = q.ne[1];
+    const auto value_heads = v.ne[1];
     const auto device = execution.device();
     validate_replay_record(q, k, v, g, beta, scale, state, valid_columns,
                            records.key, records.value, records.gate, out, device);
-    common::operand::tensor(previous.key, DType::BF16, {128, 16, 4, q.ne[3]}, 8, op,
+    common::operand::tensor(previous.key, DType::BF16, {128, qk_heads, 4, q.ne[3]}, 8, op,
                             "previous key", device);
-    common::operand::tensor(previous.value, DType::BF16, {128, 48, 4, q.ne[3]}, 2, op,
+    common::operand::tensor(previous.value, DType::BF16, {128, value_heads, 4, q.ne[3]}, 2, op,
                             "previous value", device);
-    common::operand::tensor(previous.gate, DType::FP32, {2, 48, 4, q.ne[3]}, 8, op,
+    common::operand::tensor(previous.gate, DType::FP32, {2, value_heads, 4, q.ne[3]}, 8, op,
                             "previous gate", device);
     common::operand::tensor(committed_columns, DType::I32, {q.ne[3]}, 4, op,
                             "committed columns", device);

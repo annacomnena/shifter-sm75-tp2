@@ -61,9 +61,11 @@ int main(int argc, char** argv) {
 
 
 @pytest.mark.parametrize('targets', [
+    ['75'], ['75-real'], ['75-virtual'],
     ['80'], ['80-real'], ['80-virtual'], ['86'], ['86-real'], ['86-virtual'],
     ['120'], ['120-real'], ['120-virtual'], ['120a'], ['120a-real'], ['120a-virtual'],
     ['80-real', '120a-real'], ['86-real', '120a-real'], ['80-virtual', '120a-real'],
+    ['75-real', '120a-real'], ['75', '86', '120a'],
 ])
 def test_cmake_cpp_and_python_agree(tmp_path, targets):
     generated = generate(tmp_path, targets)
@@ -79,8 +81,13 @@ def test_cmake_cpp_and_python_agree(tmp_path, targets):
               host={'system': 'Linux', 'processor': 'x86_64'})['status'] == 'compatible'
               for i in range(len(CAPABILITIES))]
     assert python == native
-    assert not native[0]  # No accepted target may silently admit the older SM75 backend.
-    assert native[CAPABILITIES.index(int(targets[0].split('-')[0].rstrip('af')))]
+    oldest = min(int(target.split('-')[0].rstrip('af')) for target in targets)
+    assert native[CAPABILITIES.index(oldest)]
+    if oldest < 80:
+        # SM75 code paths use the CUTLASS INT4/INT8 schedules and the no-TMA
+        # shared-memory fallbacks rather than silent rejection.
+        assert not features[0]
+        assert native[CAPABILITIES.index(75)]
 
 
 @pytest.mark.parametrize('targets,expected', [
@@ -100,11 +107,23 @@ def test_compiled_features_are_safe_for_every_target(tmp_path, targets, expected
     assert compiled == [expected[k] for k in ('tma', 'fp8_mma', 'e0m3')]
 
 
-@pytest.mark.parametrize('targets', [['75'], ['75-real', '120a-real']])
-def test_older_target_is_rejected_at_configuration(tmp_path, targets):
+@pytest.mark.parametrize('targets', [['75'], ['75-real', '120a-real'], ['75', '86', '120a']])
+def test_sm75_target_keeps_blackwell_features_out_of_sm75_builds(tmp_path, targets):
+    """Multi-target builds must not advertise Blackwell-only features on SM75."""
+    generated = generate(tmp_path, targets)
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+    declaration = json.loads((tmp_path / 'component.json').read_text())
+    # A build that includes SM75 must not promise features its SM75 code lacks.
+    assert declaration['features']['tma'] is False
+    assert declaration['features']['fp8_mma'] is False
+    assert declaration['features']['e0m3'] is False
+
+
+@pytest.mark.parametrize('targets', [['70'], ['70-real', '120a-real'], ['60']])
+def test_unsupported_target_is_rejected_at_configuration(tmp_path, targets):
     generated = generate(tmp_path, targets)
     assert generated.returncode != 0
-    assert 'requires SM80 or later' in generated.stdout + generated.stderr
+    assert 'requires SM75 or later' in generated.stdout + generated.stderr
     assert not (tmp_path / 'component.json').exists()
 
 

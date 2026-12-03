@@ -253,14 +253,22 @@ __global__ void quantize_balanced_h512_a8_cooperative(
     }
 
     // Non-negative IEEE float bit patterns are ordered as unsigned integers.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    for (int off = 16; off; off >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffu, peak, off));
+#else
     peak = __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(peak)));
+#endif
     if (lane == 0) peaks[(plane * Groups + group) * Parts + part] = peak;
     cooperative_groups::this_grid().sync();
 
     peak = 0.f;
     for (int i = lane; i < Groups * Parts; i += 32)
         peak = fmaxf(peak, peaks[plane * Groups * Parts + i]);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    for (int off = 16; off; off >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffu, peak, off));
+#else
     peak = __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(peak)));
+#endif
     const float scale = fmaxf(peak / 127.f, 1.e-30f);
     if (group == 0 && threadIdx.x == 0) a.scales[plane] = scale;
     const float inverse = 1.f / scale;

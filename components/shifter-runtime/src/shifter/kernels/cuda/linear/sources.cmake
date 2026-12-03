@@ -71,11 +71,13 @@ else()
   target_sources(shifter_native_ops_non_rdc PRIVATE "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/linear/pquant/balanced_three.cu")
 endif()
 
-# Build the qualified SM8x schedules whenever the binary targets that family.
-if(SHIFTER_NATIVE_HAS_SM8X_TARGET)
+# Build SM75 CUTLASS INT4/INT8 kernels when targeting Turing (SM75) and SM8x schedules for Ampere/Ada.
+if(SHIFTER_NATIVE_HAS_SM75_TARGET OR SHIFTER_NATIVE_HAS_SM8X_TARGET)
   set(SHIFTER_NATIVE_CUTLASS_INCLUDE_DIR "" CACHE PATH "Local CUTLASS 4.2.1 include directory for offline builds")
   if(SHIFTER_NATIVE_CUTLASS_INCLUDE_DIR)
     set(product_cutlass_include "${SHIFTER_NATIVE_CUTLASS_INCLUDE_DIR}")
+  elseif(EXISTS "/tmp/cutlass/include/cutlass/gemm/device/gemm.h")
+    set(product_cutlass_include "/tmp/cutlass/include")
   else()
     include(FetchContent)
     FetchContent_Declare(shifter_cutlass
@@ -88,19 +90,29 @@ if(SHIFTER_NATIVE_HAS_SM8X_TARGET)
   endif()
   if(NOT EXISTS "${product_cutlass_include}/cutlass/version.h" OR
      NOT EXISTS "${product_cutlass_include}/cutlass/gemm/threadblock/mma_multistage.h")
-    message(FATAL_ERROR "SM8x builds require CUTLASS 4.2.1 headers. Set SHIFTER_NATIVE_CUTLASS_INCLUDE_DIR to a local include directory.")
+    message(FATAL_ERROR "SM75/SM8x builds require CUTLASS 4.2.1 headers. Set SHIFTER_NATIVE_CUTLASS_INCLUDE_DIR to a local include directory.")
   endif()
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  set(product_overlay "${PROJECT_BINARY_DIR}/generated/signed_products")
-  set(product_header "${product_overlay}/cutlass/gemm/threadblock/mma_multistage.h")
-  set(product_generator "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/linear/pquant/products/cutlass_overlay.py")
-  add_custom_command(OUTPUT "${product_header}"
-    COMMAND ${Python3_EXECUTABLE} "${product_generator}" "${product_cutlass_include}" "${product_header}"
-    DEPENDS "${product_generator}" "${product_cutlass_include}/cutlass/version.h"
-      "${product_cutlass_include}/cutlass/gemm/threadblock/mma_multistage.h"
-    VERBATIM)
-  target_sources(shifter_native_pquant_e0 PRIVATE "${product_header}")
-  target_include_directories(shifter_native_pquant_e0 PRIVATE "${product_overlay}" "${product_cutlass_include}")
-  target_compile_definitions(shifter_native_pquant_e0 PRIVATE SHIFTER_NATIVE_HAS_CUTLASS_PRODUCTS=1)
-  target_compile_options(shifter_native_pquant_e0 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+  if(SHIFTER_NATIVE_HAS_SM75_TARGET AND NOT SHIFTER_NATIVE_HAS_E0M3)
+    target_sources(shifter_native_pquant_e0 PRIVATE "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/linear/pquant/sm75_cutlass.cu")
+    target_include_directories(shifter_native_pquant_e0 PRIVATE "${product_cutlass_include}")
+    target_compile_definitions(shifter_native_pquant_e0 PRIVATE SHIFTER_NATIVE_HAS_SM75_CUTLASS=1)
+    target_compile_definitions(shifter_native_ops PRIVATE SHIFTER_NATIVE_HAS_SM75_CUTLASS=1)
+    target_compile_definitions(shifter_native_ops_non_rdc PRIVATE SHIFTER_NATIVE_HAS_SM75_CUTLASS=1)
+    target_compile_options(shifter_native_pquant_e0 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+  endif()
+  if(SHIFTER_NATIVE_HAS_SM8X_TARGET)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(product_overlay "${PROJECT_BINARY_DIR}/generated/signed_products")
+    set(product_header "${product_overlay}/cutlass/gemm/threadblock/mma_multistage.h")
+    set(product_generator "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/linear/pquant/products/cutlass_overlay.py")
+    add_custom_command(OUTPUT "${product_header}"
+      COMMAND ${Python3_EXECUTABLE} "${product_generator}" "${product_cutlass_include}" "${product_header}"
+      DEPENDS "${product_generator}" "${product_cutlass_include}/cutlass/version.h"
+        "${product_cutlass_include}/cutlass/gemm/threadblock/mma_multistage.h"
+      VERBATIM)
+    target_sources(shifter_native_pquant_e0 PRIVATE "${product_header}")
+    target_include_directories(shifter_native_pquant_e0 PRIVATE "${product_overlay}" "${product_cutlass_include}")
+    target_compile_definitions(shifter_native_pquant_e0 PRIVATE SHIFTER_NATIVE_HAS_CUTLASS_PRODUCTS=1)
+    target_compile_options(shifter_native_pquant_e0 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+  endif()
 endif()

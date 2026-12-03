@@ -1,11 +1,71 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "shifter/kernels/cuda/linear/pquant/balanced_three.h"
 #include "shifter_quant/cuda/balanced_three_launch.cuh"
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+#include "shifter/kernels/cuda/linear/pquant/sm75_cutlass.h"
+#endif
 #include "shifter/recipes/types/cuda/native/core/device.h"
 #include "shifter/recipes/types/cuda/native/core/layout.h"
 #include <stdexcept>
 namespace shifter_native::ops::detail {
 namespace balanced_three {
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+__global__ void sm75_fold01_kernel(float* __restrict__ tmp0, const float* __restrict__ tmp1,
+                                   const float* __restrict__ sa,
+                                   const float* __restrict__ weight_sum_scale,
+                                   const bf* __restrict__ output_scale, int t, int domain_rows,
+                                   int row_base, int k, bool compact) {
+    const std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const std::size_t total = std::size_t(t) * domain_rows;
+    if (idx >= total) return;
+    const int token = static_cast<int>(idx / domain_rows);
+    const int local_row = static_cast<int>(idx % domain_rows);
+    const int row = row_base + local_row;
+    const std::size_t scale_index =
+        compact ? std::size_t(row) : std::size_t(row / 128) * (128 + k) + (row % 128);
+    const float co = __bfloat162float(output_scale[scale_index]);
+    const float sw2 = co * weight_sum_scale[row];
+    const float scale0 = (sa[token] / sa[t + token]) * (co / co);
+    const float scale1 = (sa[t + token] / sa[2 * t + token]) * (co / sw2);
+    tmp0[idx] = __fmul_rn(__fadd_rn(__fmul_rn(tmp0[idx], scale0), tmp1[idx]), scale1);
+}
+
+template <int Mode>
+__global__ void sm75_finish_kernel(const float* __restrict__ tmp0, const float* __restrict__ tmp1,
+                                   const float* __restrict__ sa,
+                                   const float* __restrict__ weight_sum_scale,
+                                   const bf* __restrict__ output_scale, float* __restrict__ gate,
+                                   bf* __restrict__ output, int t, int n, int domain_rows,
+                                   int row_base, int k, bool compact) {
+    const std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    const std::size_t total = std::size_t(t) * domain_rows;
+    if (idx >= total) return;
+    const int token = static_cast<int>(idx / domain_rows);
+    const int local_row = static_cast<int>(idx % domain_rows);
+    const int row = row_base + local_row;
+    const std::size_t scale_index =
+        compact ? std::size_t(row) : std::size_t(row / 128) * (128 + k) + (row % 128);
+    const float co = __bfloat162float(output_scale[scale_index]);
+    const float sw2 = co * weight_sum_scale[row];
+    const float scale2 = sa[2 * t + token] * sw2;
+    const float product = __fmul_rn(__fadd_rn(tmp0[idx], tmp1[idx]), scale2);
+    if constexpr (Mode == 2) {
+        const int half = n / 2;
+        if (row < half) {
+            gate[std::size_t(token) * half + row] = product;
+        } else {
+            const std::size_t out_idx = std::size_t(token) * half + (row - half);
+            const float g = gate[out_idx];
+            output[out_idx] = __float2bfloat16_rn((g / (1.0f + expf(-g))) * product);
+        }
+    } else if constexpr (Mode == 1) {
+        const std::size_t out_idx = std::size_t(token) * n + row;
+        output[out_idx] = __float2bfloat16_rn(__fadd_rn(product, __bfloat162float(output[out_idx])));
+    } else {
+        output[std::size_t(token) * n + row] = __float2bfloat16_rn(product);
+    }
+}
+#endif
 template<class Arena> Scratch allocate(Arena& arena,int n,int k,int t,int domains,bool needs_gate){
  const int kc=(k/8+255)/256*256,kt=k+2*kc;
  auto bytes=[&](size_t count){return arena.alloc_bytes(count,256).data;};
@@ -66,7 +126,15 @@ DeviceBuffer balanced_three_prepare(const Weight& w,cudaStream_t stream){
  balanced_three::full_weight_sum<<<w.n,512,size_t(w.k/8)*sizeof(float),stream>>>((const unsigned char*)w.qdata,(const unsigned char*)w.qhigh,(unsigned char*)aux.data(),w.n,w.k,4);
  CUDA_CHECK(cudaGetLastError());return aux;
 }
-std::size_t balanced_three_workspace_bytes(int n,int k,int t){WorkspaceLayoutBuilder b;balanced_three::allocate(b,n,k,t,2,true);return b.peak_bytes()+256;}
+std::size_t balanced_three_workspace_bytes(int n,int k,int t){
+    WorkspaceLayoutBuilder b;
+    balanced_three::allocate(b,n,k,t,2,true);
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+    (void)b.alloc_bytes(std::size_t(n) * t * sizeof(float), 256);
+    (void)b.alloc_bytes(std::size_t(n) * t * sizeof(float), 256);
+#endif
+    return b.peak_bytes()+256;
+}
 void balanced_three_projection(const Tensor& x,const Weight& w,Tensor& y,MemoryArena& arena,cudaStream_t stream,int op){
  using namespace balanced_three;validate(w);
  if(!w.shi_three_aux||op<0||op>2)throw std::invalid_argument("balanced 3P requires prepared model-owned auxiliary");
@@ -79,6 +147,91 @@ void balanced_three_projection(const Tensor& x,const Weight& w,Tensor& y,MemoryA
  const ProjectionOperands operands{w.qdata, w.qhigh, w.shi_three_aux, w.scales,
      w.pre_rotation_scales, w.rotation_signs, w.shi_three_base_clip, w.shi_three_sum_clip,
      w.n, w.k, w.layout == kBalancedTiledLayout, w.shi_three_stage_wide};
+#if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+ if (!operands.tiled && x.ne[1] >= 128 && (domain_rows % 8) == 0 && (w.k % 256) == 0) {
+     const int t = x.ne[1];
+     const int k = w.k;
+     const int kc = (k / 8 + 255) / 256 * 256;
+     const int kt = k + 2 * kc;
+     const int domains = w.n / domain_rows;
+     auto s = allocate(arena, w.n, k, t, domains, op == 2);
+     auto* tmp0 = static_cast<float*>(arena.alloc_bytes(std::size_t(domain_rows) * t * sizeof(float), 256).data);
+     auto* tmp1 = static_cast<float*>(arena.alloc_bytes(std::size_t(domain_rows) * t * sizeof(float), 256).data);
+     const auto* input = static_cast<const bf*>(x.data);
+     const auto* pre_scales = static_cast<const bf*>(w.pre_rotation_scales);
+     const auto* signs = static_cast<const bf*>(w.rotation_signs);
+     const auto* scales = static_cast<const bf*>(w.scales);
+     const auto* qdata = static_cast<const unsigned char*>(w.qdata);
+     const auto* qhigh = static_cast<const unsigned char*>(w.qhigh);
+     const auto* aux = static_cast<const unsigned char*>(w.shi_three_aux);
+     const auto* weight_sum_scale = reinterpret_cast<const float*>(aux + std::size_t(w.n) * k / 16);
+     auto* output = static_cast<bf*>(y.data);
+
+     for (int d = 0; d < domains; ++d) {
+         const auto* pre = pre_scales + (compact ? std::size_t(2) * d * k : std::size_t(d * domain_rows / 128) * k);
+         const auto* ci = compact ? pre - k : scales + std::size_t(d * domain_rows / 128) * (128 + k) + 128;
+         const auto launch_prep = [&]<int K>() {
+             const auto issue = [&](auto fn, int bytes) {
+                 check_cuda(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+                 fn<<<t, 512, bytes, stream>>>(
+                     input, ci, s.codes + std::size_t(d) * t * kt / 2, s.scales + std::size_t(d) * 3 * t,
+                     t, kc, signs, pre, w.shi_three_base_clip[d], w.shi_three_sum_clip[d], k);
+             };
+             if constexpr (K == 0) {
+                 const int bytes = 3 * k + 16 * int(sizeof(float));
+                 if (w.shi_three_base_clip[d] > 0) issue(prepare<0, true, true>, bytes);
+                 else issue(prepare<0, true, false>, bytes);
+             } else {
+                 if (w.shi_three_base_clip[d] > 0) {
+                     if (t >= 512) issue(prepare<K, true, true, true>, preparation_shared_bytes<K, true, true, true>);
+                     else issue(prepare<K, true, true>, preparation_shared_bytes<K, true, true>);
+                 } else {
+                     issue(t >= 512 ? resident_preparation<K>() : prepare<K, true, false>, preparation_shared_bytes<K>);
+                 }
+             }
+         };
+         switch (k) {
+         case 5120: launch_prep.template operator()<5120>(); break;
+         case 6144: launch_prep.template operator()<6144>(); break;
+         case 17408: launch_prep.template operator()<17408>(); break;
+         default: launch_prep.template operator()<0>(); break;
+         }
+         const int row_base = d * domain_rows;
+         const unsigned char* a_dom = s.codes + std::size_t(d) * t * kt / 2;
+         const float* sa_dom = s.scales + std::size_t(d) * 3 * t;
+         const bool ok0 = sm75_s4_gemm_strided(
+             a_dom, kt, qdata + std::size_t(row_base) * k / 2, k, tmp0, domain_rows, t, domain_rows, k, stream);
+         const bool ok1 = ok0 && sm75_s4_gemm_strided(
+             a_dom + k / 2, kt, qhigh + std::size_t(row_base) * (k / 8) / 2, k / 8,
+             tmp1, domain_rows, t, domain_rows, k / 8, stream);
+         if (!ok1) {
+             throw std::runtime_error("SM75 balanced_three CUTLASS S4 launch failed");
+         }
+         const std::size_t total_elems = std::size_t(t) * domain_rows;
+         const int blocks = static_cast<int>((total_elems + 255) / 256);
+         sm75_fold01_kernel<<<blocks, 256, 0, stream>>>(
+             tmp0, tmp1, sa_dom, weight_sum_scale, scales, t, domain_rows, row_base, k, compact);
+         const bool ok2 = sm75_s4_gemm_strided(
+             a_dom + (k + kc) / 2, kt, aux + std::size_t(row_base) * (k / 8) / 2, k / 8,
+             tmp1, domain_rows, t, domain_rows, k / 8, stream);
+         if (!ok2) {
+             throw std::runtime_error("SM75 balanced_three CUTLASS S4 pass 2 launch failed");
+         }
+         if (op == 2) {
+             sm75_finish_kernel<2><<<blocks, 256, 0, stream>>>(
+                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, s.result, output, t, w.n, domain_rows, row_base, k, compact);
+         } else if (op == 1) {
+             sm75_finish_kernel<1><<<blocks, 256, 0, stream>>>(
+                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
+         } else {
+             sm75_finish_kernel<0><<<blocks, 256, 0, stream>>>(
+                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
+         }
+     }
+     check_cuda(cudaGetLastError());
+     return;
+ }
+#endif
  launch_projection(static_cast<const bf*>(x.data), operands, static_cast<bf*>(y.data),
      x.ne[1], domain_rows, compact, op, stream, [&](bool needs_gate) {
          return allocate(arena, w.n, w.k, x.ne[1], w.n / domain_rows, needs_gate);

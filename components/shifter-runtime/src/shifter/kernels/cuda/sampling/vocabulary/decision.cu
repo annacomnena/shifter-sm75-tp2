@@ -22,9 +22,22 @@ __device__ void distribution(const unsigned long long* input, int cap, int token
     for (; count < limit; ++count) {
         const auto key       = list && cursor < cap ? list[cursor] : 0ULL;
         const auto high      = static_cast<unsigned int>(key >> 32);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        auto warp_max = [](unsigned int v) {
+            for (int d = 16; d; d >>= 1) {
+                unsigned int p = __shfl_xor_sync(0xffffffffU, v, d);
+                if (p > v) v = p;
+            }
+            return v;
+        };
+        const auto best_high = warp_max(high);
+        const auto low       = high == best_high ? static_cast<unsigned int>(key) : 0U;
+        const auto best_low  = warp_max(low);
+#else
         const auto best_high = __reduce_max_sync(0xffffffffU, high);
         const auto low       = high == best_high ? static_cast<unsigned int>(key) : 0U;
         const auto best_low  = __reduce_max_sync(0xffffffffU, low);
+#endif
         const auto best      = (static_cast<unsigned long long>(best_high) << 32) | best_low;
         if (!best) break;
         const auto owners = __ballot_sync(0xffffffffU, key == best);

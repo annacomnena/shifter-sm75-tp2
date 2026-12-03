@@ -37,8 +37,10 @@ __device__ __forceinline__ void store_streaming_state(
     }
 }
 
+template <class FoldGeometry>
 __global__ __launch_bounds__(common::kWarpSize * kNumWarps, 2)
-void recurrent_commit_and_record(InPlaceFold previous, RecordAccess<true> current) {
+void recurrent_commit_and_record(FoldAccess<FoldGeometry, GdnReplayFoldDeviceRows> previous,
+                                 RecordAccess<true> current) {
     const auto coord = current.coordinates();
     __align__(16) float state[kDvPerWarp][kQkPerLane];
     load_streaming_state(state, current.state_read_base(coord), coord);
@@ -126,16 +128,22 @@ void launch_recurrent_commit_and_record(
     const auto current = record_access<true>(q, k, v, g, beta, scale, state, valid_columns,
                                               key_record, value_record, gate_record, out);
     const auto* offsets = static_cast<const std::int64_t*>(previous_offsets.data);
-    const InPlaceFold previous{
-        static_cast<const __nv_bfloat16*>(previous_key.data),
-        static_cast<const __nv_bfloat16*>(previous_value.data),
-        reinterpret_cast<const uint2*>(previous_gate.data),
-        nullptr, common::operand::state_field_base<float>(state), nullptr, 0, 0, q.ne[3], 4,
-        {offsets, offsets, static_cast<const std::int32_t*>(committed_columns.data)},
-    };
     const dim3 grid(v.ne[1], q.ne[3], kStateDim / kBlockDv);
     const dim3 block(common::kWarpSize, kNumWarps);
-    recurrent_commit_and_record<<<grid, block, 0, stream>>>(previous, current);
+    const auto dispatch = [&]<class FoldGeometry>() {
+        const FoldAccess<FoldGeometry, GdnReplayFoldDeviceRows> previous{
+            static_cast<const __nv_bfloat16*>(previous_key.data),
+            static_cast<const __nv_bfloat16*>(previous_value.data),
+            reinterpret_cast<const uint2*>(previous_gate.data),
+            nullptr, common::operand::state_field_base<float>(state), nullptr, 0, 0, q.ne[3], 4,
+            {offsets, offsets, static_cast<const std::int32_t*>(committed_columns.data)},
+        };
+        recurrent_commit_and_record<FoldGeometry><<<grid, block, 0, stream>>>(previous, current);
+    };
+    if (q.ne[1] == 8 && v.ne[1] == 24)
+        dispatch.template operator()<FoldGeometry48x24>();
+    else
+        dispatch.template operator()<FoldGeometry48x48>();
     CUDA_CHECK(cudaGetLastError());
 }
 

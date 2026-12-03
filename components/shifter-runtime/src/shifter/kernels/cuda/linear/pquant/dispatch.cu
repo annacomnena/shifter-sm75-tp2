@@ -133,8 +133,10 @@ void quantize_pquant_a8(const Tensor& x,const Weight& w,const float* rotated,Pqu
         else quantize_integer_pairs<K,false><<<dim3(x.ne[1],domains.count),256,0,stream>>>(pquant_operands(x,w,rotated),a,domains);
     };
     switch(w.k) {
+    case 3072:launch.template operator()<3072>();break;
     case 5120:launch.template operator()<5120>();break;
     case 6144:launch.template operator()<6144>();break;
+    case 8704:launch.template operator()<8704>();break;
     case 17408:launch.template operator()<17408>();break;
     default:quantize_a8_kernel<<<dim3(x.ne[1],domains.count),512,0,stream>>>(pquant_operands(x,w,rotated),a,domains);
     }
@@ -239,11 +241,20 @@ __global__ __launch_bounds__(256,2) void repeated_tail_gemv(PquantOperands p,
 }
 
 __device__ int4 streaming_head_load(const int4* pointer, std::uint64_t policy) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    (void)policy;
+    int4 value;
+    asm volatile("ld.global.cg.v4.b32 {%0,%1,%2,%3}, [%4];"
+        : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
+        : "l"(pointer));
+    return value;
+#else
     int4 value;
     asm volatile("ld.global.cg.L2::cache_hint.v4.b32 {%0,%1,%2,%3}, [%4], %5;"
         : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
         : "l"(pointer), "l"(policy));
     return value;
+#endif
 }
 
 __device__ int head_dot4(int4 weight, int4 input, int sum) {
@@ -447,7 +458,14 @@ void expanded_balanced_contract(const Tensor& x,const Weight& w,Output out,Epilo
         else
             quantize_balanced_h512_a8<K><<<grid, 256, 0, stream>>>(p,a,domains,signs,pre,0);
     };
-    switch(w.k){case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 17408:launch.template operator()<17408>();break;default:throw std::invalid_argument("balanced H512 A8: unsupported input width");}
+    switch(w.k){
+    case 3072:launch.template operator()<3072>();break;
+    case 5120:launch.template operator()<5120>();break;
+    case 6144:launch.template operator()<6144>();break;
+    case 8704:launch.template operator()<8704>();break;
+    case 17408:launch.template operator()<17408>();break;
+    default:throw std::invalid_argument("balanced H512 A8: unsupported input width");
+    }
     if constexpr (std::is_same_v<Output, LinearBf16Output> && !Rows::kPaired) {
         if (product.codes) {
             constexpr int warps = 16;
@@ -466,7 +484,7 @@ void g16_small_contract(const Tensor& x,const Weight& w,Output out,Epilogue ep,
                         MemoryArena& ws,cudaStream_t stream,bool allow_a8,Rows rows={}) {
     validate_pquant_weight(w);auto scope=ws.scope();const auto p=pquant_operands(x,w);
     const auto launch=[&]<int Bits>() {
-        const bool simt_output=!Rows::kPaired&&w.n==5120&&(w.k==6144||w.k==17408);
+        const bool simt_output=!Rows::kPaired&&w.n==5120&&(w.k==3072||w.k==6144||w.k==8704||w.k==17408);
         if(allow_a8&&!simt_output&&x.ne[1]==1) {
             auto a=allocate_pquant_a8(ws,w.n,w.k,1,true);
             quantize_pquant_a8(x,w,nullptr,a,stream);
@@ -654,7 +672,14 @@ void balanced_contract(const Tensor& x,const Weight& w,Output out,Epilogue ep,Me
         else
             quantize_balanced_h512_a8<K><<<grid, 256, 0, stream>>>(p, a, domains, signs, pre, compact_domain_rows);
     };
-    switch(w.k){case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 17408:launch.template operator()<17408>();break;default:throw std::invalid_argument("balanced H512 A8: unsupported input width");}
+    switch(w.k){
+    case 3072:launch.template operator()<3072>();break;
+    case 5120:launch.template operator()<5120>();break;
+    case 6144:launch.template operator()<6144>();break;
+    case 8704:launch.template operator()<8704>();break;
+    case 17408:launch.template operator()<17408>();break;
+    default:throw std::invalid_argument("balanced H512 A8: unsupported input width");
+    }
     if(schedule==BalancedSchedule::DenseGemm) {
         pquant_s8_blas(p,a,stream,&domains);
         const auto grid=(std::int64_t(Rows::kPaired?p.rows/2:p.rows)*p.tokens+1023)/1024;
@@ -692,10 +717,10 @@ void balanced_contract(const Tensor& x,const Weight& w,Output out,Epilogue ep,Me
     CUDA_CHECK(cudaGetLastError());
 }
 bool fused_rotation_supported(const Weight& w,int tokens,bool allow_a8){
- if(tokens>=9&&tokens<=kA1s1S8TokenLimit&&w.rotation_signs&&allow_a8&&pquant_int8_outlier_protection()&&appended_channel(w.qtype)&&!g16_channel(w.qtype)&&(w.k==5120||w.k==6144||w.k==17408))return true;
+ if(tokens>=9&&tokens<=kA1s1S8TokenLimit&&w.rotation_signs&&allow_a8&&pquant_int8_outlier_protection()&&appended_channel(w.qtype)&&!g16_channel(w.qtype)&&(w.k==3072||w.k==5120||w.k==6144||w.k==8704||w.k==17408))return true;
  return w.rotation_signs && allow_a8 &&
   pquant_int8_outlier_protection() && appended_channel(w.qtype) && !g16_channel(w.qtype) &&
-  (tokens==1 || tokens>=33) && (w.k==5120 || w.k==6144 || w.k==17408);
+  (tokens==1 || tokens>=33) && (w.k==3072 || w.k==5120 || w.k==6144 || w.k==8704 || w.k==17408);
 }
 bool supports_wide_tiled_a1s1(const Weight& weight, int tokens, bool allow_a8) {
     const int bits = channel_bits(weight.qtype);
@@ -1159,12 +1184,20 @@ void pquant_split(const Tensor& x,const Weight& w,std::span<const Tensor> output
         LinearBf16SegmentedOutput<4096,512,4096,512> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
         project(out);return;
     }
+    if(w.n==7168&&w.k==5120&&outputs.size()==4) {
+        LinearBf16SegmentedOutput<3072,512,3072,512> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
+        project(out);return;
+    }
     if(w.n==14336&&w.k==5120&&outputs.size()==4) {
         LinearBf16SegmentedOutput<6144,1024,6144,1024> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
         project(out);return;
     }
     if(w.n==12288&&w.k==2048&&outputs.size()==2) {
         LinearBf16SegmentedOutput<8192,4096> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data)}};
+        project(out);return;
+    }
+    if(w.n==8192&&w.k==5120&&outputs.size()==2) {
+        LinearBf16SegmentedOutput<5120,3072> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data)}};
         project(out);return;
     }
     if(w.n==16384&&w.k==5120&&outputs.size()==2) {
@@ -1306,14 +1339,19 @@ void pquant_pair_split(const Tensor& x,const Weight& a,const Weight& b,std::span
  if(x.ne[1]<=kA1s1S8TokenLimit&&(x.ne[1]<=8||(allows_a8(first_policy)&&allows_a8(second_policy)&&pquant_int8_outlier_protection()))&&a.rotation_signs&&b.rotation_signs&&a.qtype==QType::PQ_INT4_G8_A1S1_BF16&&b.qtype==QType::PQ_INT5_G8_A1S1_BF16)return pquant_a1s1_pair(x,a,b,out,ws,stream);
  if(!a.rotation_signs&&!b.rotation_signs&&(x.ne[1]>=2&&x.ne[1]<=160)&&g16_channel(a.qtype)&&g16_channel(b.qtype))return pquant_g16_pair_native(x,a,b,out,ws,stream);
  if(!a.rotation_signs&&!b.rotation_signs&&x.ne[1]==1&&g16_channel(a.qtype)&&g16_channel(b.qtype))return pquant_g16_pair_gemv(x,a,b,out,ws,stream);
- const bool gdn = a.n == 4096;
+ const bool gdn = a.n == 4096 || a.n == 2048;
+ const int gdn_q = a.n == 2048 ? 1024 : 2048;
+ const int gdn_v = a.n == 2048 ? 3072 : 6144;
+ const int attn_q = a.n == 3584 ? 3072 : 6144;
+ const int attn_kv = a.n == 3584 ? 512 : 1024;
  const BalancedA8Slice slices[4] = {
-   {a,0,gdn?2048:6144,out[0],0},
-   {a,gdn?2048:6144,gdn?2048:1024,out[gdn?0:1],gdn?2048:0},
-   {b,0,6144,out[gdn?0:2],gdn?4096:0},
-   {b,6144,gdn?6144:1024,out[gdn?1:3],0},
+   {a, 0, gdn ? gdn_q : attn_q, out[0], 0},
+   {a, gdn ? gdn_q : attn_q, gdn ? gdn_q : attn_kv, out[gdn ? 0 : 1], gdn ? gdn_q : 0},
+   {b, 0, gdn ? gdn_v : attn_q, out[gdn ? 0 : 2], gdn ? 2 * gdn_q : 0},
+   {b, gdn ? gdn_v : attn_q, gdn ? gdn_v : attn_kv, out[gdn ? 1 : 3], 0},
  };
- if (((gdn && b.n == 12288) || (a.n == 7168 && b.n == 7168)) &&
+ if (((gdn && (b.n == 12288 || b.n == 6144)) ||
+      (a.n == 7168 && b.n == 7168) || (a.n == 3584 && b.n == 3584)) &&
      allows_a8(first_policy) && allows_a8(second_policy) &&
      try_packed_balanced_pair(x,slices,ws,stream)) return;
  auto scope=ws.scope();auto first=ws.alloc(DType::BF16,{a.n,x.ne[1]},256);auto second=ws.alloc(DType::BF16,{b.n,x.ne[1]},256);

@@ -21,13 +21,13 @@ void quantize_a1s1_pair(PquantOperands pa,PquantOperands pb,PquantA8Workspace aa
 }
 void quantize_pquant_outliers(PquantOperands p,PquantA8Workspace a,PquantDomains domains,cudaStream_t stream) {
  const auto launch=[&]<int K>(){constexpr auto fn=quantize_a8_outliers<K>;const int bytes=common::prepare_shared<sizeof(OutlierShared<K,false>),fn,true>();fn<<<dim3(p.tokens,domains.count),256,bytes,stream>>>(p,a,domains,nullptr,nullptr);};
- switch(p.k){case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 17408:launch.template operator()<17408>();break;
+ switch(p.k){case 3072:launch.template operator()<3072>();break;case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 8704:launch.template operator()<8704>();break;case 17408:launch.template operator()<17408>();break;
  default:launch.template operator()<0>();}
  CUDA_CHECK(cudaGetLastError());
 }
 void quantize_pquant_rotated_outliers(PquantOperands p,PquantA8Workspace a,PquantDomains domains,const __nv_bfloat16* signs,cudaStream_t stream){
  const auto launch=[&]<int K>(){constexpr auto fn=quantize_a8_outliers<K,false,true>;const int bytes=common::prepare_shared<sizeof(OutlierShared<K,true>),fn,true>();fn<<<dim3(p.tokens,domains.count),256,bytes,stream>>>(p,a,domains,nullptr,signs);};
- switch(p.k){case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 17408:launch.template operator()<17408>();break;default:throw std::invalid_argument("unsupported fused H512 extent");}
+ switch(p.k){case 3072:launch.template operator()<3072>();break;case 5120:launch.template operator()<5120>();break;case 6144:launch.template operator()<6144>();break;case 8704:launch.template operator()<8704>();break;case 17408:launch.template operator()<17408>();break;default:throw std::invalid_argument("unsupported fused H512 extent");}
  CUDA_CHECK(cudaGetLastError());
 }
 void quantize_pquant_outliers_with_group_sums(PquantOperands p,PquantA8Workspace a,PquantDomains domains,short* sums,cudaStream_t stream){

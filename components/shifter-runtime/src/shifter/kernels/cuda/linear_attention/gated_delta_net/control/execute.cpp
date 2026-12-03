@@ -23,7 +23,10 @@ void execute_projection(const Tensor& x, const Weights& weights, const Tensor& a
     const auto in = inputs(x, weights, a_log, dt_bias);
     switch (weights.geometry.input_rows) {
     case 5120:
-        launch_n96_k5120(in, out, plan, scratch, execution);
+        if (weights.geometry.heads == 24)
+            launch_n48_k5120(in, out, plan, scratch, execution);
+        else
+            launch_n96_k5120(in, out, plan, scratch, execution);
         return;
     case 2048:
         launch_n64_k2048(in, out, plan, scratch, execution);
@@ -47,7 +50,10 @@ void execute_norm(const Tensor& x, const Tensor& norm_weight, float eps, const W
     const auto in = inputs(x, weights, a_log, dt_bias);
     const Norm norm{norm_weight, eps, out.normalized};
     if (plan.kernel == NormKernel::Simt) {
-        launch_norm_n96_k5120(in, norm, out.control, plan, execution.stream());
+        if (weights.geometry.heads == 24)
+            launch_norm_n48_k5120(in, norm, out.control, plan, execution.stream());
+        else
+            launch_norm_n96_k5120(in, norm, out.control, plan, execution.stream());
         return;
     }
     if (plan.kernel == NormKernel::Mma &&

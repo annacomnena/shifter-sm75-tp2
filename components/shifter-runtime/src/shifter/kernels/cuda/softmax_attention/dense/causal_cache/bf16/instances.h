@@ -4,7 +4,7 @@
 
 namespace shifter_native::ops::detail {
 
-enum class Bf16KvInstance { Grouped32, Grouped64, Tiled64, Tiled128, GroupedDecode };
+enum class Bf16KvInstance { Grouped32, Grouped64, Tiled32, Tiled64, Tiled128, GroupedDecode };
 
 struct Bf16KvInstanceDescription {
     int query_rows;
@@ -23,6 +23,7 @@ struct Bf16KvInstanceTraits;
     }
 SHIFTER_NATIVE_BF16_KV_INSTANCE(Grouped32, true, Bf16KvGroupedMmaSchedule<32, 32>);
 SHIFTER_NATIVE_BF16_KV_INSTANCE(Grouped64, true, Bf16KvGroupedMmaSchedule<64, 32>);
+SHIFTER_NATIVE_BF16_KV_INSTANCE(Tiled32, false, Bf16KvTiledMmaSchedule<32, 32>);
 SHIFTER_NATIVE_BF16_KV_INSTANCE(Tiled64, false, Bf16KvTiledMmaSchedule<64, 64>);
 SHIFTER_NATIVE_BF16_KV_INSTANCE(Tiled128, false, Bf16KvTiledMmaSchedule<128, 32>);
 SHIFTER_NATIVE_BF16_KV_INSTANCE(GroupedDecode, true, Bf16KvGroupedMmaSchedule<16, 32, 2, 2, 1>);
@@ -36,6 +37,7 @@ constexpr Bf16KvInstanceDescription bf16_kv_instance_description(Bf16KvInstance 
         SHIFTER_NATIVE_BF16_KV_DESCRIBE(GroupedDecode);
         SHIFTER_NATIVE_BF16_KV_DESCRIBE(Grouped32);
         SHIFTER_NATIVE_BF16_KV_DESCRIBE(Grouped64);
+        SHIFTER_NATIVE_BF16_KV_DESCRIBE(Tiled32);
         SHIFTER_NATIVE_BF16_KV_DESCRIBE(Tiled64);
         SHIFTER_NATIVE_BF16_KV_DESCRIBE(Tiled128);
 #undef SHIFTER_NATIVE_BF16_KV_DESCRIBE
