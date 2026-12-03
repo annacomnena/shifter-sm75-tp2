@@ -53,7 +53,10 @@ jobs:
           sudo apt-get install -y nvidia-cuda-toolkit
           nvcc --version
       - name: Install the Python packages
-        run: python -m pip install ./components/shifter-quant './components/shifter-runtime[test]'
+        # pybind11 is needed because SHIFTER_BUILD_CUDA=ON also configures the
+        # _cuda binding module, even though only a probe target gets built.
+        run: |
+          python -m pip install pybind11 ./components/shifter-quant './components/shifter-runtime[test]'
       - name: Generate the probe artifact
         run: python components/shifter-runtime/tools/gen_tp_shard_artifact.py /tmp/tp_shard.cache
       - name: Build and run the geometry probe
