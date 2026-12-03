@@ -7,6 +7,7 @@
 - Reject SM70 and older targets at configuration; accept SM75 and keep SM80+ defaults unchanged for upstream builds.
 - Skip the Blackwell-only tiled balanced layout below SM80 so the general packed layout stays the single numerical authority on Turing.
 - Make the launcher release endpoint overridable (`SHIFTER_RELEASES_URL`) and require explicit opt-in before the upstream release runners are used from this fork.
+- Document why TP=2 stays fork-local in [docs/UPSTREAM-TP.md](docs/UPSTREAM-TP.md): upstream already ships `parallel.cpp`, `encoded_slice.h`, `distributed::Group` and `parallel_execution.cpp` with the transport left unwritten, and this fork's `tp_shard` / `p2p_allreduce` bypass all of them. Add `tools/check_upstream_tp.sh` to detect when upstream starts that transport.
 
 _Scope:_ SM75/TP=2 validation used synthetic Qwen3.5-27B-dimension artifacts. Real 27B GGUF weights, WikiText-2 perplexity, and the BF16 KL comparison are not yet measured.
 

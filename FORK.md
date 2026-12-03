@@ -22,6 +22,7 @@ this file is the modification statement for the whole repository.
 | Fixes | `prepare_shared()` now caches `cudaFuncSetAttribute` per device bitmask instead of per process (GPU 1 previously skipped the dynamic shared-memory extension); `run_split()` no longer races on `has_work`. |
 | Packaging | Launcher release endpoint is overridable with `SHIFTER_RELEASES_URL`; the upstream release workflow requires `SHIFTER_RELEASE_INFRA=true` before it can run here. |
 | CI | `.github/workflows/sm75.yml` adds the SM75 architecture contract and an opt-in dual-RTX 2080 Ti device job. |
+| Tracking | `tools/check_upstream_tp.sh` polls upstream for the transport files its `distributed` layer references but does not yet contain; see [docs/UPSTREAM-TP.md](docs/UPSTREAM-TP.md). |
 
 Unmodified upstream behaviour is preserved: SM80+ builds, Ampere/Ada/Blackwell
 schedules, wheel layout, and the `shifter` / `shifter-runtime` entry points are
@@ -54,14 +55,24 @@ them upstream as-is.
 - The `balanced_three_projection` native test skips the tiled comparison below
   SM80.
 
-Architecture-neutral work that upstream *could* take lives in separate commits
-and should be proposed upstream individually, each with an issue first:
+See **[docs/UPSTREAM-TP.md](docs/UPSTREAM-TP.md)** before proposing anything else.
+Upstream already ships the shape of a TP framework (`parallel.cpp`,
+`encoded_slice.h`, `distributed::Group`, `parallel_execution.cpp`) with the
+transport left unwritten, and this fork's `tp_shard` / `p2p_allreduce` bypass all
+of it. Proposing that design as-is would be rejected; the decision recorded
+there is to keep TP=2 private until upstream lands its own transport, then
+re-express the work in its abstractions.
 
-1. `prepare_shared()` per-device dynamic shared-memory configuration (affects
-   any multi-GPU setup).
-2. `PreparedRecipe::Impl::run_split()` `worker_busy` race fix.
-3. `p2p_allreduce` + `tp_shard` tensor parallelism (upstream asks for an issue
-   before a new parallel execution path).
+Two items are independent fixes with no new abstraction and are worth proposing
+ahead of that work, each with an issue first (`CONTRIBUTING.md`):
+
+1. `prepare_shared()` per-device dynamic shared-memory configuration in
+   `kernels/cuda/common/host/launch.h` (affects any multi-GPU setup).
+2. `PreparedRecipe::Impl::run_split()` `worker_busy` race fix in
+   `recipes/shifter/qwen3_5/cuda.cpp`.
+
+The `p2p_allreduce` + `tp_shard` tensor parallelism itself is **not**
+proposable yet.
 
 ## Working with upstream
 
