@@ -63,7 +63,8 @@ jobs:
         run: |
           cmake -S components/shifter-runtime -B build/host \
             -DCMAKE_CUDA_ARCHITECTURES=75 \
-            -DSHIFTER_BUILD_CUDA=ON
+            -DSHIFTER_BUILD_CUDA=ON \
+            -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
           cmake --build build/host --target shifter_tp_shard_probe -j"$(nproc)"
           ./build/host/shifter_tp_shard_probe /tmp/tp_shard.cache
 
