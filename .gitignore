@@ -12,3 +12,6 @@ __pycache__/
 # Local SM75 build trees (never version compiled artifacts).
 /components/shifter-runtime/build-sm75/
 /components/shifter-quant/build-sm75/
+
+# GPU run guard trip file
+/.gpu-trip

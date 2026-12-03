@@ -52,6 +52,18 @@ if(SHIFTER_BUILD_CUDA)
   target_compile_features(shifter_balanced_three_projection PRIVATE cxx_std_20)
   target_include_directories(shifter_balanced_three_projection PRIVATE ${native_includes})
   target_link_libraries(shifter_balanced_three_projection PRIVATE shifter_native_ops shifter_native_core shifter_native_pquant_e0)
+  # Needs two GPUs. The allreduce ends in a device-side spin barrier, so it must
+  # run under a wall-clock timeout (tools/safe_run.sh --timeout).
+  add_executable(shifter_p2p_allreduce_probe EXCLUDE_FROM_ALL tests/native/p2p_allreduce_probe.cpp)
+  target_compile_features(shifter_p2p_allreduce_probe PRIVATE cxx_std_20)
+  target_include_directories(shifter_p2p_allreduce_probe PRIVATE ${native_includes})
+  target_link_libraries(shifter_p2p_allreduce_probe PRIVATE shifter_native_ops shifter_native_core)
+  # Geometry-only: no device, no kernel. Reads an artifact produced by
+  # tools/gen_tp_shard_artifact.py and checks the sharded shape contract.
+  add_executable(shifter_tp_shard_probe EXCLUDE_FROM_ALL tests/native/tp_shard_probe.cpp)
+  target_compile_features(shifter_tp_shard_probe PRIVATE cxx_std_20)
+  target_include_directories(shifter_tp_shard_probe PRIVATE ${native_includes})
+  target_link_libraries(shifter_tp_shard_probe PRIVATE shifter_native_model_loading)
   pybind11_add_module(_cuda
     src/shifter/recipes/types/cuda/bindings/cuda.cpp
     src/shifter/processing/cuda/native/binding.cpp)
