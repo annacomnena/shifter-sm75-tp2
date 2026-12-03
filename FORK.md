@@ -92,6 +92,42 @@ git rebase upstream/main        # conflicts concentrate in Build.cmake,
 Keep `main` tracking upstream and never commit fork-specific changes to it.
 `sm75` is the only branch where SM75 behaviour lives.
 
+## TP=2 test coverage
+
+Two native probes cover the paths Python never reaches:
+
+| probe | what it checks | runs in CI |
+| --- | --- | --- |
+| `tests/native/tp_shard_probe.cpp` | sharded weight geometry from `shard_definition_tp` | yes, every push (`shard-geometry` job) |
+| `tests/native/p2p_allreduce_probe.cpp` | the P2P allreduce kernel, including CUDA Graph capture and replay | no; needs two NVLink peers, so it stays in the manual device job |
+
+The geometry probe needs a CUDA toolkit only because its link closure reaches
+`shifter_native_ops`; it never touches a device. The CI job therefore installs
+CUDA 13.0 -- 12.x lacks the `cudaMemcpyBatchAsync` overload the core translation
+units use -- and matches the local build toolchain.
+
+`tools/gen_tp_shard_artifact.py` writes the artifact the geometry probe reads.
+It uses `hidden=512` and `inter=1024` rather than the 27B `5120/17408`, because
+the latter makes a 770 MB fixture, but keeps the same M128 panel and K512
+column alignment. Both probes also pass against the real Qwen3.8-27B SHI4
+checkpoint (963 weights, 64 layers, attention at layer 3); the probe discovers
+the layer split by probing for role names rather than assuming layer 0.
+
+The allreduce kernel spins until every rank arrives, so a dropped rank hangs
+rather than failing. Every case therefore pairs one thread per GPU under a
+caller-imposed wall-clock timeout; never run it unpinned.
+
+## Real SHI4 weights
+
+Downloaded cheekpoints live in `models/`, which is gitignored. A GGUF is not
+directly servable: `prepare()` rewrites the packed SHI4 planes into the native
+`weights.cache` layout the C++ reader expects, about 4 minutes for 23.5 GB. The
+cache is a conversion product, not a decode, and is bound to the source file's
+inode, device and mtime, so it cannot simply be copied to a different filesystem.
+
+Loading a checkpoint into `/dev/shm` works (62 GB host, 22 GB cache) and skips
+the disk round trip, but tmpfs does not survive a reboot.
+
 ## Local build directories
 
 `components/shifter-runtime/build-sm75/` and

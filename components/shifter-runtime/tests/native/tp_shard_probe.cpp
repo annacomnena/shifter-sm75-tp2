@@ -222,7 +222,8 @@ int main(int argc, char** argv) {
         int rejected = 0;
         for (int tp : {3, 4}) {
             try {
-                shard_definition_tp(full, tp, 0);
+                // The call must throw; a returned definition would be the bug.
+                (void)shard_definition_tp(full, tp, 0);
                 std::printf("  FAIL tp=%d admitted (expected rejection for tp != 2)\n", tp);
                 ++failures;
             } catch (const std::exception& e) {
