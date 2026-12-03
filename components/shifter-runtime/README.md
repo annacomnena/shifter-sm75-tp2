@@ -48,10 +48,12 @@ environments may need an updated `libstdc++` runtime within the environment.
 Python 3.10 or later is required. A CUDA source build uses a compatible CUDA
 toolkit and the standalone `shifter-quant` library.
 We use the same dense and MoE model recipes across GPUs in our native CUDA backend.
-The portable build defaults to SM80 binary code plus forward-compatible PTX;
-BF16 MMA and asynchronous shared-memory copies set the current minimum at SM80.
-Kernel selection follows compiled capabilities, including TMA, block-scaled FP8
-MMA and the optional Blackwell E0M3 implementation.
+The portable build defaults to SM80 binary code plus forward-compatible PTX.
+Everything from SM75 (Turing) upward builds: BF16 tensor cores and `cp.async`
+need SM80, so SM75 uses FP16 conversion and plain vector loads instead of
+`cp.async`, plus the CUTLASS INT4/INT8 schedules. Kernel selection follows
+compiled capabilities, including TMA, block-scaled FP8 MMA and the optional
+Blackwell E0M3 implementation; those stay off for an SM75 target.
 
 In an environment with the build prerequisites installed:
 

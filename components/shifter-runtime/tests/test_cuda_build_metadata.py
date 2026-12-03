@@ -84,8 +84,9 @@ def test_cmake_cpp_and_python_agree(tmp_path, targets):
     oldest = min(int(target.split('-')[0].rstrip('af')) for target in targets)
     assert native[CAPABILITIES.index(oldest)]
     if oldest < 80:
-        # SM75 code paths use the CUTLASS INT4/INT8 schedules and the no-TMA
-        # shared-memory fallbacks rather than silent rejection.
+        # Post-change assertion: an SM75 target must be admitted by both the CMake
+        # predicate and the Python probe, and it must not advertise TMA (SM75 has
+        # no hopper-ward async copy).
         assert not features[0]
         assert native[CAPABILITIES.index(75)]
 

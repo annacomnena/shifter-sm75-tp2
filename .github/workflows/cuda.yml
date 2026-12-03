@@ -5,7 +5,7 @@ on:
       architecture:
         description: CUDA architecture to build for the selected GPU runner
         type: choice
-        options: ['80', '86', '89', '120a']
+        options: ['75', '80', '86', '89', '120a']
         default: '80'
 permissions:
   contents: read
