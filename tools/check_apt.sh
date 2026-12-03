@@ -151,6 +151,22 @@ else
     pass "no .disabled source files"
 fi
 
+# A .list entry without signed-by only trusts keys in trusted.gpg.d/, so a
+# perfectly good key under keyrings/ is invisible and apt reports NO_PUBKEY.
+# apt-get update still exits 0 with just a warning, which is why this needs an
+# explicit check rather than relying on the update result.
+missing_signed_by=0
+for f in "${SOURCES_DIR}"/*.list; do
+    [[ -f $f ]] || continue
+    while IFS= read -r line; do
+        [[ $line == deb\ * ]] || continue
+        [[ $line == *signed-by* ]] && continue
+        bad "$(basename "$f"): source has no signed-by, so an installed key under keyrings/ is ignored"
+        missing_signed_by=$((missing_signed_by + 1))
+    done < <(sed -n '/^deb /p' "$f")
+done
+(( missing_signed_by == 0 )) && pass "every .list source declares signed-by"
+
 summary() { printf '\n%d passed, %d failed\n' "$ok" "$fail"; }
 
 if [[ ${1:-} != --fix ]]; then
@@ -198,6 +214,41 @@ if [[ -f $orig ]]; then
 else
     echo "  unchanged  ${orig}"
 fi
+
+# 4. A .list entry without signed-by only trusts trusted.gpg.d/, so an installed
+# key under keyrings/ stays invisible and apt reports NO_PUBKEY. Locate the key
+# by the vendor host in the repo URI rather than hardcoding vendor file names.
+fix_signed_by() {
+    local f host key cand
+    for f in "${SOURCES_DIR}"/*.list; do
+        [[ -f $f ]] || continue
+        grep -q 'signed-by' "$f" && continue
+        # -E because BRE treats '?' as a literal, which leaves the scheme on.
+        host=$(grep -m1 '^deb ' "$f" | grep -oE 'https?://[^/ ]+' | sed -E 's|https?://||')
+        key=""
+        case $host in
+            packages.microsoft.com) key=/usr/share/keyrings/microsoft-edge.gpg ;;
+            *)
+                for cand in "/usr/share/keyrings/${host%%.*}-archive-keyring.gpg" \
+                            "/usr/share/keyrings/${host%%.*}-keyring.gpg" \
+                            "/etc/apt/keyrings/${host%%.*}.asc" \
+                            "/etc/apt/keyrings/${host%%.*}.gpg"; do
+                    [[ -f $cand ]] && { key=$cand; break; }
+                done ;;
+        esac
+        if [[ -n $key && -f $key ]]; then
+            if grep -q '^deb \[' "$f"; then
+                sed -i "0,/^deb \[/{s|^deb \[|deb [signed-by=${key} |}" "$f"
+            else
+                sed -i "0,/^deb /{s|^deb |deb [signed-by=${key}] |}" "$f"
+            fi
+            echo "  fixed      $(basename "$f") (added signed-by=${key})"
+        else
+            echo "  manual     $(basename "$f") has no signed-by and no key found under keyrings/"
+        fi
+    done
+}
+fix_signed_by
 
 head_ "Verifying with a real apt run"
 if apt-get update -o Acquire::Retries=3; then
