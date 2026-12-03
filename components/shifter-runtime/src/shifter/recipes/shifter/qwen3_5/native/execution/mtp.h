@@ -3,6 +3,7 @@
 #include "shifter/recipes/shifter/qwen3_5/native/execution/parameters.h"
 #include "shifter/regions/shifter/qwen3_5/cuda/bindings.h"
 #include "shifter/native/include/shifter_native/ops/kv_cache_append.h"
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
 #include "shifter/native/include/shifter_native/ops/softmax_attention.h"
 #include "shifter/native/include/shifter_native/types.h"
 
@@ -27,6 +28,7 @@ struct MtpExecutionView {
     PagedKVBatchLayerView cache;
     ProposalHead proposal_head = ProposalHead::Full;
     const RegionBindings* regions = nullptr;
+    const ops::TpP2pState* tp     = nullptr;
 };
 
 // Each live column pairs target conditioning H[p] with token x[p+1], writes cache position p,

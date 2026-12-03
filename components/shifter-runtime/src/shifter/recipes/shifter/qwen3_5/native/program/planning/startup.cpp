@@ -159,8 +159,11 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
     };
     const auto add_scratch = [&](WorkspaceLayoutBuilder& layout, const ops::LinearProfile& p,
                                  int first, int last) {
-        scratch(layout,
-                ops::linear_add_workspace_capacity_bytes(p.qtype, p.n, p.k, p.policy, first, last));
+        scratch(layout, std::max(
+                            ops::linear_add_workspace_capacity_bytes(p.qtype, p.n, p.k, p.policy,
+                                                                     first, last),
+                            ops::linear_workspace_capacity_bytes(p.qtype, p.n, p.k, p.policy, first,
+                                                                 last)));
     };
     const auto target_body = [&](WorkspaceLayoutBuilder& layout, std::int32_t first,
                                  std::int32_t last, TextPhase phase, GdnWorkspacePath path,

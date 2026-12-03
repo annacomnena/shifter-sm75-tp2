@@ -44,10 +44,14 @@ private:
     friend std::shared_ptr<const ModelDefinition> read_definition(const artifact::Reader&,
                                                                   LoadOptions,
                                                                   const std::map<std::string, std::string>&);
+    friend std::shared_ptr<const ModelDefinition> shard_definition_tp(
+        const std::shared_ptr<const ModelDefinition>&, int tp_size, int tp_rank);
 };
 
 [[nodiscard]] std::shared_ptr<const ModelDefinition> read_definition(const artifact::Reader&,
                                                                      LoadOptions = {},
                                                                      const std::map<std::string, std::string>& = {});
+[[nodiscard]] std::shared_ptr<const ModelDefinition> shard_definition_tp(
+    const std::shared_ptr<const ModelDefinition>& full, int tp_size, int tp_rank);
 
 } // namespace shifter_native::models::qwen3_5

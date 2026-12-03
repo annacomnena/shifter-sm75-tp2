@@ -165,8 +165,15 @@ void TextRun::attention(const BlockParameters& block, std::uint32_t compact_laye
         {dim, heads, kv}, static_cast<float>(1.0 / std::sqrt(double(attn.head_dim))),
         view_.cache.batch_layer_view(compact_layer), envelope_, work, ab, cuda);
     ops::sigmoid_mul(gate, a, cuda);
-    (view_.regions ? *view_.regions : default_regions()).projections.add(a.view({dimension(attn.query_width()), tokens}), p.output.weight, residual_,
-                    p.output.policy, work, cuda);
+    const auto& regions = view_.regions ? *view_.regions : default_regions();
+    Tensor a_flat       = a.view({dimension(attn.query_width()), tokens});
+    if (view_.tp && view_.tp->enabled()) {
+        Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
+        regions.projections.linear(a_flat, p.output.weight, partial, p.output.policy, work, cuda);
+        ops::p2p_allreduce_residual_bf16(*view_.tp, 0, tokens, residual_, cuda);
+    } else {
+        regions.projections.add(a_flat, p.output.weight, residual_, p.output.policy, work, cuda);
+    }
 }
 
 void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer) {
@@ -268,8 +275,15 @@ void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer) {
 
     Tensor normalized = workspace::gdn_normalized_output(work, cfg, tokens).view({dv, vh, tokens});
     ops::silu_gated_rmsnorm(o, p.norm, z, cfg.rms_norm_eps, normalized, cuda);
-    (view_.regions ? *view_.regions : default_regions()).projections.add(normalized.view({dimension(gdn.value_width()), tokens}), p.output.weight,
-                    residual_, p.output.policy, work, cuda);
+    const auto& regions = view_.regions ? *view_.regions : default_regions();
+    Tensor norm_flat    = normalized.view({dimension(gdn.value_width()), tokens});
+    if (view_.tp && view_.tp->enabled()) {
+        Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
+        regions.projections.linear(norm_flat, p.output.weight, partial, p.output.policy, work, cuda);
+        ops::p2p_allreduce_residual_bf16(*view_.tp, 0, tokens, residual_, cuda);
+    } else {
+        regions.projections.add(norm_flat, p.output.weight, residual_, p.output.policy, work, cuda);
+    }
 }
 
 ops::MoeExecutionHints TextRun::next_projection_hints(std::uint32_t layer) const {
@@ -307,7 +321,7 @@ void TextRun::post_mixer(std::uint32_t layer) {
     if (const auto* dense = std::get_if<DenseParameters>(&block.ffn)) {
         (view_.regions ? *view_.regions : default_regions()).dense(residual_, *dense, residual_, DenseMlpUse::Text, view_.workspace, view_.execution,
                   &block.post_attention_norm,&h,config.rms_norm_eps,
-                  &(view_.regions ? *view_.regions : default_regions()).projections);
+                  &(view_.regions ? *view_.regions : default_regions()).projections, view_.tp);
     } else {
         ops::rmsnorm(residual_, block.post_attention_norm, config.rms_norm_eps, true, h, view_.execution);
         const auto& parameters = std::get<moe::Parameters>(block.ffn);

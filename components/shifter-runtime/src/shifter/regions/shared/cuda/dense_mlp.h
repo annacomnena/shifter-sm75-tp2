@@ -4,6 +4,7 @@
 #include "shifter/kernels/cuda/linear/bindings.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/profile.h"
 #include "shifter/recipes/types/cuda/native/core/device.h"
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
 #include "shifter/native/include/shifter_native/ops/projection_weights.h"
 
 namespace shifter_native::models::qwen3_5::execution {
@@ -20,6 +21,7 @@ enum class DenseMlpUse { Text, Mtp };
                                                     DenseMlpUse use);
 void dense_mlp(const Tensor& hidden, const DenseParameters& parameters, Tensor& residual,
                DenseMlpUse use, MemoryArena& workspace, CudaExecutionView execution,
-               const Tensor* norm=nullptr,Tensor* normalized_scratch=nullptr,float epsilon=0, const ops::ProjectionKernels* kernels=nullptr);
+               const Tensor* norm=nullptr,Tensor* normalized_scratch=nullptr,float epsilon=0, const ops::ProjectionKernels* kernels=nullptr,
+               const ops::TpP2pState* tp = nullptr);
 
 } // namespace shifter_native::models::qwen3_5::execution

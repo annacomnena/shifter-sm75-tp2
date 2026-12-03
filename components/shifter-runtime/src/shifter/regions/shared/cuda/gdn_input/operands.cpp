@@ -28,9 +28,29 @@ WeightProfile describe_profile(const ProjectionProfile& weights) {
     if (weights.second) {
         const auto& a = weights.first;
         const auto& b = *weights.second;
-        if(quant_library::is_type(a.qtype)&&quant_library::is_type(b.qtype)&&a.n==4096&&b.n==12288&&a.k==5120&&b.k==5120)return {Format::LibraryPair,{5120,6144},a.policy,b.policy};
-        if(((a.qtype==QType::PQ_INT4_G8_INT4_BF16 && b.qtype==QType::PQ_INT5_G8_A1S1_BF16) || (a.qtype==QType::PQ_INT4_G8_A1S1_BF16 && b.qtype==QType::PQ_INT5_G8_A1S1_BF16) || (a.qtype==QType::PQ_INT4_G8_INT2_BF16 && (b.qtype==QType::PQ_INT5_G8_INT2_BF16 || b.qtype==QType::PQ_INT5_G8_A1S1_BF16 || b.qtype==QType::PQ_INT5_G16_A2S2_MSB_BF16)) || (a.qtype==QType::PQ_INT8_CHANNEL_BF16 && b.qtype==QType::PQ_INT8_CHANNEL_BF16) || (a.qtype==QType::PQ_INT4_G16_A2S2_MSB_BF16 && b.qtype==QType::PQ_INT5_G16_A2S2_MSB_BF16)) && a.n==4096 && a.k==5120 && b.n==12288 && b.k==5120)
-            return {Format::PquantPair,{5120,6144},a.policy,b.policy};
+        if (quant_library::is_type(a.qtype) && quant_library::is_type(b.qtype) &&
+            a.k == 5120 && b.k == 5120) {
+            if (a.n == 4096 && b.n == 12288)
+                return {Format::LibraryPair, {5120, 6144}, a.policy, b.policy};
+            if (a.n == 2048 && b.n == 6144)
+                return {Format::LibraryPair, {5120, 3072, 1024, 1024}, a.policy, b.policy};
+        }
+        const bool pquant_types =
+            (a.qtype == QType::PQ_INT4_G8_INT4_BF16 && b.qtype == QType::PQ_INT5_G8_A1S1_BF16) ||
+            (a.qtype == QType::PQ_INT4_G8_A1S1_BF16 && b.qtype == QType::PQ_INT5_G8_A1S1_BF16) ||
+            (a.qtype == QType::PQ_INT4_G8_INT2_BF16 &&
+             (b.qtype == QType::PQ_INT5_G8_INT2_BF16 ||
+              b.qtype == QType::PQ_INT5_G8_A1S1_BF16 ||
+              b.qtype == QType::PQ_INT5_G16_A2S2_MSB_BF16)) ||
+            (a.qtype == QType::PQ_INT8_CHANNEL_BF16 && b.qtype == QType::PQ_INT8_CHANNEL_BF16) ||
+            (a.qtype == QType::PQ_INT4_G16_A2S2_MSB_BF16 &&
+             b.qtype == QType::PQ_INT5_G16_A2S2_MSB_BF16);
+        if (pquant_types && a.k == 5120 && b.k == 5120) {
+            if (a.n == 4096 && b.n == 12288)
+                return {Format::PquantPair, {5120, 6144}, a.policy, b.policy};
+            if (a.n == 2048 && b.n == 6144)
+                return {Format::PquantPair, {5120, 3072, 1024, 1024}, a.policy, b.policy};
+        }
         throw std::invalid_argument("GDN input: unsupported paired weight geometry");
     }
     const auto& w = weights.first;
@@ -39,10 +59,14 @@ WeightProfile describe_profile(const ProjectionProfile& weights) {
     if(quant_library::is_type(w.qtype)){
         if(w.n==12288&&w.k==2048)return {Format::Library,{2048,4096},w.policy};
         if(w.n==16384&&w.k==5120)return {Format::Library,{5120,6144},w.policy};
+        if(w.n==8192&&w.k==5120)return {Format::Library,{5120,3072,1024,1024},w.policy};
     }
     if(w.n==12288 && w.k==2048 && w.qtype==QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{2048,4096},w.policy,LinearPolicy::A16Only,w.signed_h512};
     if (w.n == 16384 && w.k == 5120) {
         if (w.qtype == QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{5120,6144},w.policy,LinearPolicy::A16Only,w.signed_h512};
+    }
+    if (w.n == 8192 && w.k == 5120 && w.qtype == QType::PQ_INT8_CHANNEL_BF16) {
+        return {Format::PquantInt8, {5120, 3072, 1024, 1024}, w.policy, LinearPolicy::A16Only, w.signed_h512};
     }
     throw std::invalid_argument("GDN input: unsupported single-parent weight geometry");
 }

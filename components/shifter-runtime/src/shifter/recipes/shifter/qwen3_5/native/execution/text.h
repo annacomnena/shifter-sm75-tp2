@@ -5,6 +5,7 @@
 #include "shifter/recipes/types/cuda/native/core/linear_attention_state.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/parameters.h"
 #include "shifter/recipes/shifter/qwen3_5/native/state/decoder_state.h"
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
 #include "shifter/native/include/shifter_native/ops/softmax_attention.h"
 
 #include <cstdint>
@@ -21,6 +22,7 @@ struct TextExecutionView {
     const PagedKVCache& cache;
     LinearAttentionStateView& states;
     const RegionBindings* regions = nullptr;
+    const ops::TpP2pState* tp     = nullptr;
 };
 
 // Contiguous ids/cache_positions I32 [W,B], RoPE positions I32 [W*B] or [W*B,3],

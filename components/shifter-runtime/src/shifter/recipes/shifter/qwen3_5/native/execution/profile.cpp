@@ -1,6 +1,7 @@
 #include "shifter/recipes/shifter/qwen3_5/native/execution/profile.h"
 
 #include "shifter/recipes/shifter/qwen3_5/native/definition.h"
+#include "shifter/recipes/shifter/qwen3_5/native/model.h"
 #include "shifter/native/include/shifter_native/ops/weight_input.h"
 
 #include <algorithm>
@@ -14,9 +15,10 @@ std::int32_t dimension(std::uint64_t n) {
     return static_cast<std::int32_t>(n);
 }
 
+template <class Source>
 class Describe {
 public:
-    explicit Describe(const ModelDefinition& plan) : plan_(plan) {}
+    Describe(const Source& plan, const ModelDefinition& def) : plan_(plan), def_(def) {}
 
     template <class Id>
     ops::LinearProfile linear(Id id) const {
@@ -32,7 +34,7 @@ public:
     FfnProfile ffn(const BlockWeights& w) const {
         if (const auto* d = std::get_if<DenseWeights>(&w.ffn)) return dense(*d);
         const auto& moe  = std::get<MoeWeights>(w.ffn);
-        const auto& bank = plan_.expert_banks()[moe.bank.index];
+        const auto& bank = def_.expert_banks()[moe.bank.index];
         ops::ExpertInputUsage gu, dn;
         for (const auto& e : moe.experts) {
             gu.include(plan_.input(e.gate));
@@ -43,7 +45,7 @@ public:
         return MoeLayerProfile{
             {ops::routed_swiglu_profile(
                  bank.gate_up.layout, bank.down.layout,
-                 dimension(std::get<MoeConfig>(plan_.config().text.ffn).num_experts_per_tok),
+                 dimension(std::get<MoeConfig>(def_.config().text.ffn).num_experts_per_tok),
                  gu.policy(), dn.policy()),
              ops::swiglu_profile(shared.gate_up, shared.down)},
             moe.bank};
@@ -88,7 +90,7 @@ public:
         out.projection.output_rows = {
             dimension(inputs[0].weight.shape[0]), dimension(inputs[1].weight.shape[0]),
             dimension(inputs[2].weight.shape[0]), dimension(inputs[3].weight.shape[0])};
-        if (plan_.config().text.architecture == Architecture::Qwen3_5) {
+        if (def_.config().text.architecture == Architecture::Qwen3_5) {
             out.projection.rows = {linear(a.query), linear(a.key), linear(a.gate), linear(a.value)};
         }
         return out;
@@ -110,17 +112,20 @@ public:
     }
 
 private:
-    const ModelDefinition& plan_;
+    const Source& plan_;
+    const ModelDefinition& def_;
 };
 
-std::shared_ptr<const ModelProfile> describe_model_impl(const ModelDefinition& plan) {
+template <class Source>
+std::shared_ptr<const ModelProfile> describe_model_impl(const Source& plan,
+                                                        const ModelDefinition& def) {
     auto out                 = std::make_shared<ModelProfile>();
-    out->config              = plan.config();
-    out->options             = plan.options();
-    out->public_tokens       = plan.resources().text.public_token_count;
-    out->control_token_limit = plan.resources().text.control_tokens->size();
-    const Describe describe(plan);
-    const auto& w         = plan.weights();
+    out->config              = def.config();
+    out->options             = def.options();
+    out->public_tokens       = def.resources().text.public_token_count;
+    out->control_token_limit = def.resources().text.control_tokens->size();
+    const Describe<Source> describe(plan, def);
+    const auto& w         = def.weights();
     out->text.output_head = describe.linear(w.text.output_head_use);
     for (const auto& layer : w.text.layers) out->text.layers.push_back(describe.block(layer));
     if (w.mtp) out->mtp = describe.mtp(*w.mtp);
@@ -134,7 +139,11 @@ std::shared_ptr<const ModelProfile> describe_model_impl(const ModelDefinition& p
 } // namespace
 
 std::shared_ptr<const ModelProfile> describe_model(const ModelDefinition& source) {
-    return describe_model_impl(source);
+    return describe_model_impl(source, source);
+}
+
+std::shared_ptr<const ModelProfile> describe_model(const ModelShard& source) {
+    return describe_model_impl(source, source.definition());
 }
 
 

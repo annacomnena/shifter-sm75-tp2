@@ -14,6 +14,7 @@
 
 namespace shifter_native::models::qwen3_5 {
 class ModelDefinition;
+class ModelShard;
 
 namespace execution {
 
@@ -96,6 +97,7 @@ struct ModelProfile {
 };
 
 [[nodiscard]] std::shared_ptr<const ModelProfile> describe_model(const ModelDefinition&);
+[[nodiscard]] std::shared_ptr<const ModelProfile> describe_model(const ModelShard&);
 
 } // namespace execution
 } // namespace shifter_native::models::qwen3_5

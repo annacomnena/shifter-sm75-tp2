@@ -13,6 +13,8 @@
 #include "shifter/recipes/shifter/qwen3_5/native/execution/profile.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/text.h"
 #include "shifter/recipes/shifter/qwen3_5/native/load.h"
+#include "shifter/recipes/shifter/qwen3_5/native/tp_shard.h"
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
 #include "shifter/recipes/shifter/qwen3_5/native/program/planning/startup.h"
 #include "shifter/recipes/shifter/qwen3_5/native/program/resources.h"
 #include "shifter/recipes/types/cuda/device_compatibility.h"
@@ -34,7 +36,9 @@ DeviceBuffer shi4_three_prepare(const Weight &, cudaStream_t);
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <exception>
 #include <iostream>
 #include <functional>
 #include <map>
@@ -42,6 +46,7 @@ DeviceBuffer shi4_three_prepare(const Weight &, cudaStream_t);
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -129,8 +134,14 @@ struct EventPair {
             cudaEventDestroy(start);
     }
 };
-struct PreparedRecipe::Impl {
+struct RankEngine {
     DeviceContext device;
+    int tp_rank = 0;
+    int tp_size = 1;
+    bool skip_host_readback = false;
+    ops::TpP2pState tp_p2p;
+    std::array<DeviceBuffer, 2> tp_slot_buffers;
+    DeviceBuffer tp_seq_buffer;
     ops::detail::PquantBlasContext blas;
     q::execution::RegionBindings regions, static_a4_verifier_regions;
     int verifier_a4_min_columns = 0;
@@ -248,7 +259,8 @@ struct PreparedRecipe::Impl {
                 device.execution_view(),
                 resources->decoder.mtp_cache()->batch_layer_view(0),
                 optimized_proposal ? ProposalHead::Optimized : ProposalHead::Full,
-                &regions};
+                &regions,
+                tp_p2p.enabled() ? &tp_p2p : nullptr};
     }
     void history(int count, int slot, int skip, int row = 0, int batch = 1) {
         const int width = count - skip;
@@ -368,7 +380,8 @@ struct PreparedRecipe::Impl {
             const auto& bindings = verify_a4 && (shi4_verifier_a4_gate_up || shi4_verifier_a4_down)
                 ? static_a4_verifier_regions : regions;
             q::execution::TextRun run({*parameters, r.work, device.execution_view(),
-                                       r.decoder.text_kv, r.state_images.linear(), &bindings},
+                                       r.decoder.text_kv, r.state_images.linear(), &bindings,
+                                       tp_p2p.enabled() ? &tp_p2p : nullptr},
                                       inputs, update, attention_envelope(), input.hidden);
             run.execute();
         }
@@ -435,18 +448,22 @@ struct PreparedRecipe::Impl {
     }
     std::map<std::string, std::string> kernel_bindings() const { return selected_kernels; }
     std::map<std::string, std::string> component_bindings() const { return selected_regions; }
-    Impl(const artifact::Reader &reader, int ordinal, int max_context, int max_chunk, int capacity,
-         int output_capacity, bool cuda_graphs, bool protected_a8, int mtp_depth,
-         bool optimized_head, bool int8_hadamard_kv, bool protect_query,
-         const std::map<std::string, std::string>& activation_limits = {},
-         std::string_view packed_binding = {},
-         const decltype(RecipeOptions::signed_product_operands)& product_operands = {},
-         std::string_view signed_product_binding = {},
-         std::string_view vocabulary_binding = {},
-         bool wide_tiled_verifier = false, bool deferred_replay = false,
-         const artifact::DirectSqInputs* direct_sq = nullptr,
-         const StartupObserver* startup_observer = nullptr)
-        : device(shifter_binding::checked_device(ordinal)), blas(ordinal), context(max_context), chunk(max_chunk),
+    RankEngine(const artifact::Reader &reader, int ordinal, int max_context, int max_chunk, int capacity,
+               int output_capacity, bool cuda_graphs, bool protected_a8, int mtp_depth,
+               bool optimized_head, bool int8_hadamard_kv, bool protect_query,
+               const std::map<std::string, std::string>& activation_limits = {},
+               std::string_view packed_binding = {},
+               const decltype(RecipeOptions::signed_product_operands)& product_operands = {},
+               std::string_view signed_product_binding = {},
+               std::string_view vocabulary_binding = {},
+               bool wide_tiled_verifier = false, bool deferred_replay = false,
+               const artifact::DirectSqInputs* direct_sq = nullptr,
+               const StartupObserver* startup_observer = nullptr,
+               int rank = 0, int world_size = 1,
+               std::shared_ptr<const q::ModelDefinition> base_definition = nullptr)
+        : device(shifter_binding::checked_device(ordinal)), tp_rank(rank), tp_size(world_size),
+          skip_host_readback(world_size > 1 && rank != 0),
+          blas(ordinal), context(max_context), chunk(max_chunk),
           slots(capacity), max_outputs(output_capacity), depth(mtp_depth),
           optimized_proposal(optimized_head), graphs(cuda_graphs), protect(protected_a8),
           protect_int8_query(protect_query) {
@@ -471,8 +488,17 @@ struct PreparedRecipe::Impl {
                 throw std::invalid_argument("signed products require a compact native cache for " + role +
                                             "; rebuild it from the original GGUF");
         }
-        definition = q::read_definition(reader, features, activation_limits);
-        profile = q::execution::describe_model(*definition);
+        if (tp_size > 1) {
+            auto full_def = base_definition ? std::move(base_definition)
+                                            : q::read_definition(reader, features, activation_limits);
+            model         = q::materialize_tp_shard(reader, full_def, device, tp_size, tp_rank);
+            definition    = q::shard_definition_tp(full_def, tp_size, tp_rank);
+            profile       = q::execution::describe_model(*model);
+        } else {
+            definition = base_definition ? std::move(base_definition)
+                                         : q::read_definition(reader, features, activation_limits);
+            profile    = q::execution::describe_model(*definition);
+        }
         if (context > int(profile->config.text.max_position_embeddings))
             throw std::invalid_argument("context exceeds model position domain");
         // Describe request state and scratch before selecting device weight placement.
@@ -491,12 +517,26 @@ struct PreparedRecipe::Impl {
         }
         const int output_rows = std::min(max_outputs,
             std::max(std::min(chunk, context), slots * (depth + 1)));
-        // 2. Bind weights to prepared projection/region operands.
-        auto weights = q::resolve_load(reader, definition, device.device());
         const auto initial_memory = device_memory_snapshot(device.device());
         const auto limit = runtime::device_budget(initial_memory.available_bytes());
-        runtime::StartupMemoryBudget budget(initial_memory, limit,
-                                            0, weights.materialization().host_capacity_bytes);
+        runtime::StartupMemoryBudget budget(initial_memory, limit, 0,
+            tp_size > 1 ? 0 : 0);
+        if (tp_size == 1) {
+            // 2. Bind weights to prepared projection/region operands.
+            auto weights = q::resolve_load(reader, definition, device.device());
+            budget = runtime::StartupMemoryBudget(initial_memory, limit,
+                                                  0, weights.materialization().host_capacity_bytes);
+            const auto check_budget = [&](std::size_t bytes, const char* feature) {
+                const auto available = budget.allocation_available(device_memory_snapshot(device.device()));
+                if (bytes > available)
+                    throw std::runtime_error(std::string("CUDA memory budget for ") + feature +
+                        ": " + std::to_string(bytes) + " bytes required, " +
+                        std::to_string(available) + " bytes available");
+            };
+            check_budget(weights.materialization().device_capacity_bytes,
+                         optimized_proposal ? "model weights and indexed MTP head" : "model weights");
+            model = q::materialize_model(std::move(weights), device, startup_observer, direct_sq);
+        }
         const auto check_budget = [&](std::size_t bytes, const char* feature) {
             const auto available = budget.allocation_available(device_memory_snapshot(device.device()));
             if (bytes > available)
@@ -504,9 +544,6 @@ struct PreparedRecipe::Impl {
                     ": " + std::to_string(bytes) + " bytes required, " +
                     std::to_string(available) + " bytes available");
         };
-        check_budget(weights.materialization().device_capacity_bytes,
-                     optimized_proposal ? "model weights and indexed MTP head" : "model weights");
-        model = q::materialize_model(std::move(weights), device, startup_observer, direct_sq);
         const StartupObserver no_observer;
         StartupPhaseScope initialization(startup_observer ? *startup_observer : no_observer,
                                          StartupPhase::ProgramInitialize);
@@ -623,6 +660,21 @@ struct PreparedRecipe::Impl {
         public_tokens = int(profile->public_tokens);
         logits_buffer = DeviceBuffer(device.device(), size_t(max_outputs) * vocab * 2);
         selected_buffer = DeviceBuffer(device.device(), size_t(max_outputs) * hidden * 2);
+        if (tp_size > 1) {
+            const int max_tp_tokens = std::max({chunk, slots * std::max(depth + 1, 1), 1});
+            const std::size_t slot_bytes = std::size_t(hidden) * max_tp_tokens * 2;
+            for (int s = 0; s < 2; ++s) {
+                tp_slot_buffers[s] = DeviceBuffer(device.device(), slot_bytes);
+                tp_p2p.local_slots[s] = tp_slot_buffers[s].data();
+            }
+            tp_seq_buffer = DeviceBuffer(device.device(), sizeof(unsigned long long));
+            device.bind_to_current_thread();
+            CUDA_CHECK(cudaMemset(tp_seq_buffer.data(), 0, sizeof(unsigned long long)));
+            tp_p2p.rank        = tp_rank;
+            tp_p2p.hidden_size = hidden;
+            tp_p2p.max_tokens  = max_tp_tokens;
+            tp_p2p.local_seq   = static_cast<unsigned long long*>(tp_seq_buffer.data());
+        }
         frontiers.assign(slots, 0);
         leased.assign(slots, false);
         std::vector<int64_t> offsets((context + 63) / 64);
@@ -647,7 +699,7 @@ struct PreparedRecipe::Impl {
         }
         initialization.complete();
     }
-    ~Impl() { close(); }
+    ~RankEngine() { close(); }
     int reserve() {
         require();
         for (int s = 0; s < slots; ++s)
@@ -695,10 +747,11 @@ struct PreparedRecipe::Impl {
                 throw std::invalid_argument("invalid output row");
         const int score_columns = padded_scores ? vocab : public_tokens;
         Scores result;
-        result.rows = device_output ? 0 : outputs.size();
-        result.columns = device_output ? 0 : score_columns;
+        const bool copy_host = !device_output && !skip_host_readback;
+        result.rows = copy_host ? outputs.size() : 0;
+        result.columns = copy_host ? score_columns : 0;
         result.values.resize(result.rows * result.columns);
-        std::vector<uint16_t> host(device_output ? 0 : outputs.size() * size_t(vocab));
+        std::vector<uint16_t> host(copy_host ? outputs.size() * size_t(vocab) : 0);
         if (device_output) {
             cudaPointerAttributes attr{};
             CUDA_CHECK(cudaPointerGetAttributes(&attr, reinterpret_cast<void *>(device_output)));
@@ -766,7 +819,7 @@ struct PreparedRecipe::Impl {
             throw;
         }
         auto *out = result.values.data();
-        if (!device_output)
+        if (copy_host)
             for (size_t row = 0; row < outputs.size(); ++row)
                 for (int col = 0; col < score_columns; ++col) {
                     uint32_t bits = uint32_t(host[row * vocab + col]) << 16;
@@ -810,10 +863,11 @@ struct PreparedRecipe::Impl {
                 throw std::invalid_argument("score output must belong to the program device");
         }
         Scores result;
-        result.rows = device_output ? 0 : batch * valid;
-        result.columns = device_output ? 0 : public_tokens;
+        const bool copy_host = !device_output && !skip_host_readback;
+        result.rows = copy_host ? batch * valid : 0;
+        result.columns = copy_host ? public_tokens : 0;
         result.values.resize(result.rows * result.columns);
-        std::vector<uint16_t> host(device_output ? 0 : size_t(batch * valid) * vocab);
+        std::vector<uint16_t> host(copy_host ? size_t(batch * valid) * vocab : 0);
         try {
             const bool fold_previous = replay_commit_pending && record && batch == slots &&
                 width == 4 && valid == 4;
@@ -878,7 +932,7 @@ struct PreparedRecipe::Impl {
                 CUDA_CHECK(cudaMemcpy2DAsync(reinterpret_cast<void *>(device_output), size_t(public_tokens) * 2,
                     logits_buffer.data(), size_t(vocab) * 2, size_t(public_tokens) * 2,
                     batch * valid, cudaMemcpyDeviceToDevice, device.stream()));
-            else
+            else if (copy_host)
                 CUDA_CHECK(cudaMemcpyAsync(host.data(), logits_buffer.data(), host.size() * 2,
                                            cudaMemcpyDeviceToHost, device.stream()));
             if (resident_proposals && consumer && device_output) {
@@ -887,6 +941,10 @@ struct PreparedRecipe::Impl {
                 // CPU proposals and draft ingress become reusable before the target finishes.
                 CUDA_CHECK(cudaEventSynchronize(transfer_events.start));
                 pending_target_timing = true;
+            } else if (resident_proposals && skip_host_readback && !device_output) {
+                // Async rank skips host readback; begin_commit() synchronizes target_events.end.
+                pending_target_timing = false;
+                device.synchronize();
             } else {
                 device.synchronize();
                 float ms = 0;
@@ -900,11 +958,13 @@ struct PreparedRecipe::Impl {
             quarantined = true;
             throw;
         }
-        for (size_t row = 0; row < result.rows; ++row)
-            for (int col = 0; col < public_tokens; ++col) {
-                const uint32_t bits = uint32_t(host[row * vocab + col]) << 16;
-                std::memcpy(&result.values[row * public_tokens + col], &bits, sizeof(float));
-            }
+        if (copy_host) {
+            for (size_t row = 0; row < result.rows; ++row)
+                for (int col = 0; col < public_tokens; ++col) {
+                    const uint32_t bits = uint32_t(host[row * vocab + col]) << 16;
+                    std::memcpy(&result.values[row * public_tokens + col], &bits, sizeof(float));
+                }
+        }
         return result;
     }
     void configure_activation_controls(const RecipeOptions& options) {
@@ -1187,6 +1247,10 @@ struct PreparedRecipe::Impl {
     }
 
     bool tile_balanced(const Weight& weight, const char* role) const {
+        // The tiled balanced layout is a Blackwell-only throughput layout. Older
+        // targets keep the general packed layout so the general kernels and the
+        // optional SM75 CUTLASS path stay the single numerical authority.
+        if (device.compute_capability() < 80) return false;
         return weight.shi_three_stage_wide ||
             prefer_balanced_tiles(device.compute_capability(), weight.shi_three_rtx5090,
                                   slots, depth, binding_request(selected_kernels, role));
@@ -1469,12 +1533,14 @@ struct PreparedRecipe::Impl {
                 run_graph(draft_graphs, key, operation);
             }
             CUDA_CHECK(cudaEventRecord(timing.end, device.stream()));
-            std::vector<int> gathered(size_t(slots) * count);
-            if (count)
+            std::vector<int> gathered(skip_host_readback ? 0 : size_t(slots) * count);
+            if (count && !skip_host_readback)
                 CUDA_CHECK(cudaMemcpyAsync(gathered.data(), m.drafts.data, gathered.size() * sizeof(int),
                                            cudaMemcpyDeviceToHost, device.stream()));
             device.synchronize();
-            for (int step = 0; step < count; ++step) result[step] = gathered[step * slots];
+            if (!skip_host_readback) {
+                for (int step = 0; step < count; ++step) result[step] = gathered[step * slots];
+            }
             float ms = 0;
             CUDA_CHECK(cudaEventElapsedTime(&ms, timing.start, timing.end));
             draft_seconds += ms * .001;
@@ -1558,22 +1624,27 @@ struct PreparedRecipe::Impl {
             }
             CUDA_CHECK(cudaEventRecord(draft_events.end, device.stream()));
             if (resident) {
-                CUDA_CHECK(cudaMemcpyAsync(f.host_drafts.data, m.drafts.data, size_t(slots) * count * sizeof(int),
-                                           cudaMemcpyDeviceToHost, device.stream()));
-                CUDA_CHECK(cudaEventRecord(transfer_events.start, device.stream()));
+                if (!skip_host_readback) {
+                    CUDA_CHECK(cudaMemcpyAsync(f.host_drafts.data, m.drafts.data,
+                                               size_t(slots) * count * sizeof(int),
+                                               cudaMemcpyDeviceToHost, device.stream()));
+                    CUDA_CHECK(cudaEventRecord(transfer_events.start, device.stream()));
+                }
                 transaction = Transaction::Drafted;
                 transaction_slot = batch == 1 ? row_slots[0] : -1;
                 transaction_slots = row_slots;
                 transaction_pending.assign(batch, true);
                 return result;
             }
-            std::vector<int> gathered(size_t(slots) * count);
-            if (count)
+            std::vector<int> gathered(skip_host_readback ? 0 : size_t(slots) * count);
+            if (count && !skip_host_readback)
                 CUDA_CHECK(cudaMemcpyAsync(gathered.data(), m.drafts.data, gathered.size() * sizeof(int),
                                            cudaMemcpyDeviceToHost, device.stream()));
             device.synchronize();
-            for (int row = 0; row < batch; ++row)
-                for (int step = 0; step < count; ++step) result[row][step] = gathered[step * slots + row];
+            if (!skip_host_readback) {
+                for (int row = 0; row < batch; ++row)
+                    for (int step = 0; step < count; ++step) result[row][step] = gathered[step * slots + row];
+            }
             float ms = 0;
             CUDA_CHECK(cudaEventElapsedTime(&ms, draft_events.start, draft_events.end));
             draft_seconds += ms * .001;
@@ -1929,8 +2000,141 @@ struct PreparedRecipe::Impl {
         model.reset();
         logits_buffer = DeviceBuffer();
         selected_buffer = DeviceBuffer();
+        tp_slot_buffers[0] = DeviceBuffer();
+        tp_slot_buffers[1] = DeviceBuffer();
+        tp_seq_buffer = DeviceBuffer();
+        tp_p2p = {};
         profile.reset();
         definition.reset();
+    }
+};
+
+struct PreparedRecipe::Impl {
+    std::vector<std::unique_ptr<RankEngine>> ranks;
+    // Dedicated worker thread for peer rank (rank 1) so GPU 0 and GPU 1 issue work concurrently.
+    std::mutex mu;
+    std::condition_variable cv_work, cv_done;
+    std::function<void(RankEngine&)> pending_task;
+    std::exception_ptr worker_error;
+    bool has_work = false;
+    bool worker_busy = false;
+    bool stop_worker = false;
+    std::thread worker;
+
+    Impl() = default;
+    ~Impl() { stop(); }
+
+    void start_worker() {
+        if (ranks.size() < 2 || worker.joinable()) return;
+        worker = std::thread([this] {
+            for (;;) {
+                std::function<void(RankEngine&)> task;
+                {
+                    std::unique_lock<std::mutex> lock(mu);
+                    cv_work.wait(lock, [this] { return has_work || stop_worker; });
+                    if (stop_worker && !has_work) return;
+                    task = std::move(pending_task);
+                    has_work = false;
+                }
+                std::exception_ptr err;
+                try {
+                    auto& r = *ranks[1];
+                    r.device.bind_to_current_thread();
+                    ops::detail::set_pquant_int8_outlier_protection(r.protect);
+                    ops::detail::PquantBlasScope numerical(r.blas);
+                    task(r);
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "[TP=2 worker rank 1 exception] %s\n", e.what());
+                    std::fflush(stderr);
+                    err = std::current_exception();
+                } catch (...) {
+                    std::fprintf(stderr, "[TP=2 worker rank 1 unknown exception]\n");
+                    std::fflush(stderr);
+                    err = std::current_exception();
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    worker_error = err;
+                    worker_busy  = false;
+                }
+                cv_done.notify_one();
+            }
+        });
+    }
+
+    void stop() noexcept {
+        if (worker.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                stop_worker = true;
+            }
+            cv_work.notify_one();
+            worker.join();
+        }
+    }
+
+    template <class Fn0, class Fn1>
+    auto run_split(Fn0&& fn0, Fn1&& fn1) {
+        if (ranks.size() == 1) {
+            auto& r0 = *ranks[0];
+            r0.device.bind_to_current_thread();
+            ops::detail::PquantBlasScope numerical(r0.blas);
+            return fn0(r0);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            worker_error = nullptr;
+            pending_task = [f = std::forward<Fn1>(fn1)](RankEngine& r) { f(r); };
+            has_work     = true;
+            worker_busy  = true;
+        }
+        cv_work.notify_one();
+        std::exception_ptr err0;
+        if constexpr (std::is_void_v<decltype(fn0(*ranks[0]))>) {
+            try {
+                auto& r0 = *ranks[0];
+                r0.device.bind_to_current_thread();
+                ops::detail::PquantBlasScope numerical(r0.blas);
+                fn0(r0);
+            } catch (...) {
+                err0 = std::current_exception();
+            }
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv_done.wait(lock, [this] { return !worker_busy; });
+            }
+            if (err0) std::rethrow_exception(err0);
+            if (worker_error) std::rethrow_exception(worker_error);
+        } else {
+            decltype(fn0(*ranks[0])) ret{};
+            try {
+                auto& r0 = *ranks[0];
+                r0.device.bind_to_current_thread();
+                ops::detail::PquantBlasScope numerical(r0.blas);
+                ret = fn0(r0);
+            } catch (...) {
+                err0 = std::current_exception();
+            }
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv_done.wait(lock, [this] { return !worker_busy; });
+            }
+            if (err0) std::rethrow_exception(err0);
+            if (worker_error) std::rethrow_exception(worker_error);
+            return ret;
+        }
+    }
+
+    template <class Fn>
+    auto run_all(Fn&& fn) {
+        return run_split(fn, fn);
+    }
+
+    void close() noexcept {
+        stop();
+        for (auto& r : ranks) {
+            if (r) r->close();
+        }
     }
 };
 
@@ -1941,6 +2145,14 @@ void validate_recipe_options(const RecipeOptions &options) {
         options.a4_outlier_count != 16 && options.a4_outlier_count != 32)
         throw std::invalid_argument("A4 outlier count must be 0, 8, 16 or 32");
 
+    if (options.tensor_parallel != 1 && options.tensor_parallel != 2)
+        throw std::invalid_argument("tensor_parallel must be 1 or 2");
+    if (!options.devices.empty() && options.devices.size() != std::size_t(options.tensor_parallel))
+        throw std::invalid_argument("devices list length must match tensor_parallel");
+    for (int d : options.devices)
+        if (d < 0) throw std::invalid_argument("device ordinals must be non-negative");
+    if (options.devices.size() == 2 && options.devices[0] == options.devices[1])
+        throw std::invalid_argument("TP=2 requires two distinct GPU ordinals");
     if (options.architecture != "qwen3_5" && options.architecture != "qwen3_5_moe")
         throw std::invalid_argument("unsupported Qwen recipe architecture");
     if (options.device < 0 || options.context < 1 || options.chunk < 1 || options.chunk % 128 ||
@@ -1985,116 +2197,210 @@ PreparedRecipe::PreparedRecipe(const std::string &path, const RecipeOptions &opt
     if (arch != (options.architecture == "qwen3_5_moe" ? models::Architecture::Qwen3_5Moe
                                                        : models::Architecture::Qwen3_5))
         throw std::invalid_argument("recipe architecture differs from artifact");
-    impl_ = std::make_unique<Impl>(reader, options.device, options.context, options.chunk,
-                                   options.capacity, options.output_capacity, options.graphs,
-                                   options.protected_a8, options.mtp_depth,
-                                   options.optimized_proposal, options.int8_hadamard_kv, options.protect_int8_query,
-                                   options.projection_activation_limits,
-                                   binding_request(options.kernels, packed_tiling_role),
-                                   options.signed_product_operands,
-                                   binding_request(options.kernels, signed_product_role),
-                                   binding_request(options.kernels, vocabulary_projection_role),
-                                   binding_request(options.kernels, sq_verifier_role) == sq_wide_tiled_schedule,
-                                   binding_request(options.kernels, gdn_replay_role) == gdn_fused_replay,
-                                   direct_sq, startup_observer);
-    impl_->bind_regions(options.regions);
-    impl_->bind_kernels(options.kernels);
-    const bool three = options.shi_execution == "three-product-dynamic" || !options.three_product_clipping.empty();
-    if (!options.clipping.empty() || three)
-        impl_->configure_shi4(options.clipping, three, options.three_product_clipping);
-    impl_->signed_product_a4_prefill = options.signed_product_a4_prefill;
-    if (options.verifier_a4_min_columns && !options.three_product_clipping.empty()) {
-        for (const auto& layer : impl_->parameters->text.layers) {
-            const auto& dense = std::get<q::execution::DenseParameters>(layer.ffn);
-            impl_->shi4_verifier_a4_gate_up +=
-                ops::supports_static_three_product(dense.gate_up.weight, dense.gate_up.policy, 2);
-            impl_->shi4_verifier_a4_down +=
-                ops::supports_static_three_product(dense.down.weight, dense.down.policy, 1);
-        }
-        if (impl_->shi4_verifier_a4_gate_up || impl_->shi4_verifier_a4_down) {
-            impl_->static_a4_verifier_regions = impl_->regions;
-            impl_->static_a4_verifier_regions.projections = ops::static_shi4_a4_projection_kernels();
-
-        }
+    impl_ = std::make_unique<Impl>();
+    const int tp_size = options.tensor_parallel;
+    std::vector<int> ordinals = options.devices;
+    if (ordinals.empty()) {
+        ordinals.push_back(options.device);
+        if (tp_size == 2) ordinals.push_back(options.device == 0 ? 1 : 0);
     }
-    if (impl_->prepared_product_slices || impl_->shi4_verifier_a4_gate_up || impl_->shi4_verifier_a4_down)
-        impl_->verifier_a4_min_columns = options.verifier_a4_min_columns;
-    impl_->configure_activation_controls(options);
-    impl_->sealed = true;
+    if (tp_size == 2) {
+        if (arch == models::Architecture::Qwen3_5Moe)
+            throw std::invalid_argument("TP=2 is currently supported for dense qwen3_5 models");
+        int count = 0;
+        CUDA_CHECK(cudaGetDeviceCount(&count));
+        if (ordinals[0] >= count || ordinals[1] >= count)
+            throw std::invalid_argument("TP=2 device ordinal out of range");
+        int can01 = 0, can10 = 0;
+        CUDA_CHECK(cudaDeviceCanAccessPeer(&can01, ordinals[0], ordinals[1]));
+        CUDA_CHECK(cudaDeviceCanAccessPeer(&can10, ordinals[1], ordinals[0]));
+        if (!can01 || !can10)
+            throw std::runtime_error("TP=2 requires bidirectional P2P access between GPUs");
+        const auto enable_peer = [](int src, int dst) {
+            CUDA_CHECK(cudaSetDevice(src));
+            const cudaError_t err = cudaDeviceEnablePeerAccess(dst, 0);
+            if (err != cudaSuccess && err != cudaErrorPeerAccessAlreadyEnabled) CUDA_CHECK(err);
+            cudaGetLastError();
+        };
+        enable_peer(ordinals[0], ordinals[1]);
+        enable_peer(ordinals[1], ordinals[0]);
+        CUDA_CHECK(cudaSetDevice(ordinals[0]));
+    }
+    models::LoadOptions pre_features;
+    if (options.mtp_depth) {
+        pre_features.speculative = SpeculativeBackend::Mtp;
+        pre_features.proposal_head =
+            options.optimized_proposal ? ProposalHead::Optimized : ProposalHead::Full;
+    }
+    auto full_definition = q::read_definition(reader, pre_features, options.projection_activation_limits);
+
+    const auto make_rank = [&](int rank) {
+        auto r = std::make_unique<RankEngine>(
+            reader, ordinals[rank], options.context, options.chunk,
+            options.capacity, options.output_capacity, options.graphs,
+            options.protected_a8, options.mtp_depth,
+            options.optimized_proposal, options.int8_hadamard_kv, options.protect_int8_query,
+            options.projection_activation_limits,
+            binding_request(options.kernels, packed_tiling_role),
+            options.signed_product_operands,
+            binding_request(options.kernels, signed_product_role),
+            binding_request(options.kernels, vocabulary_projection_role),
+            binding_request(options.kernels, sq_verifier_role) == sq_wide_tiled_schedule,
+            binding_request(options.kernels, gdn_replay_role) == gdn_fused_replay,
+            direct_sq, rank == 0 ? startup_observer : nullptr,
+            rank, tp_size, full_definition);
+        r->bind_regions(options.regions);
+        r->bind_kernels(options.kernels);
+        const bool three = options.shi_execution == "three-product-dynamic" ||
+                           !options.three_product_clipping.empty();
+        if (!options.clipping.empty() || three)
+            r->configure_shi4(options.clipping, three, options.three_product_clipping);
+        r->signed_product_a4_prefill = options.signed_product_a4_prefill;
+        if (options.verifier_a4_min_columns && !options.three_product_clipping.empty()) {
+            for (const auto& layer : r->parameters->text.layers) {
+                const auto& dense = std::get<q::execution::DenseParameters>(layer.ffn);
+                r->shi4_verifier_a4_gate_up +=
+                    ops::supports_static_three_product(dense.gate_up.weight, dense.gate_up.policy, 2);
+                r->shi4_verifier_a4_down +=
+                    ops::supports_static_three_product(dense.down.weight, dense.down.policy, 1);
+            }
+            if (r->shi4_verifier_a4_gate_up || r->shi4_verifier_a4_down) {
+                r->static_a4_verifier_regions = r->regions;
+                r->static_a4_verifier_regions.projections = ops::static_shi4_a4_projection_kernels();
+            }
+        }
+        if (r->prepared_product_slices || r->shi4_verifier_a4_gate_up || r->shi4_verifier_a4_down)
+            r->verifier_a4_min_columns = options.verifier_a4_min_columns;
+        r->configure_activation_controls(options);
+        r->sealed = true;
+        return r;
+    };
+
+    if (tp_size == 1) {
+        impl_->ranks.push_back(make_rank(0));
+    } else {
+        impl_->ranks.resize(2);
+        std::exception_ptr err0, err1;
+        std::thread t1([&] {
+            try {
+                impl_->ranks[1] = make_rank(1);
+            } catch (...) {
+                err1 = std::current_exception();
+            }
+        });
+        try {
+            impl_->ranks[0] = make_rank(0);
+        } catch (...) {
+            err0 = std::current_exception();
+        }
+        t1.join();
+        if (err0) std::rethrow_exception(err0);
+        if (err1) std::rethrow_exception(err1);
+        for (int s = 0; s < 2; ++s) {
+            impl_->ranks[0]->tp_p2p.peer_slots[s] = impl_->ranks[1]->tp_p2p.local_slots[s];
+            impl_->ranks[1]->tp_p2p.peer_slots[s] = impl_->ranks[0]->tp_p2p.local_slots[s];
+        }
+        impl_->ranks[0]->tp_p2p.peer_seq = impl_->ranks[1]->tp_p2p.local_seq;
+        impl_->ranks[1]->tp_p2p.peer_seq = impl_->ranks[0]->tp_p2p.local_seq;
+        impl_->start_worker();
+    }
 }
 PreparedRecipe::PreparedRecipe(const std::string &path, int device, int context, int chunk,
                                int capacity, int outputs, bool graphs, bool protect, int depth,
-                               bool optimized)
-    : impl_(std::make_unique<Impl>(artifact::Reader(path), device, context, chunk, capacity, outputs, graphs, protect,
-                                   depth, optimized, false, false)) {}
+                               bool optimized) {
+    impl_ = std::make_unique<Impl>();
+    impl_->ranks.push_back(std::make_unique<RankEngine>(
+        artifact::Reader(path), device, context, chunk, capacity, outputs, graphs, protect,
+        depth, optimized, false, false));
+}
 PreparedRecipe::~PreparedRecipe() = default;
-int PreparedRecipe::reserve() { return impl_->reserve(); }
-void PreparedRecipe::release(int slot) { impl_->release(slot); }
+int PreparedRecipe::reserve() {
+    return impl_->run_split(
+        [](RankEngine& r) { return r.reserve(); },
+        [](RankEngine& r) { (void)r.reserve(); });
+}
+void PreparedRecipe::release(int slot) {
+    impl_->run_all([slot](RankEngine& r) { r.release(slot); });
+}
 Scores PreparedRecipe::execute(const std::vector<int> &ids, const std::vector<int> &pos, int slot,
                                const std::vector<int> &outputs, bool padded,
                                std::uintptr_t device_output) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->execute(ids, pos, slot, outputs, padded, device_output);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.execute(ids, pos, slot, outputs, padded, device_output); },
+        [&](RankEngine& r) { (void)r.execute(ids, pos, slot, outputs, padded, 0); });
 }
 Scores PreparedRecipe::execute_decode_batch(const std::vector<int> &ids, const std::vector<int> &positions,
                                             const std::vector<int> &slots, std::uintptr_t output) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->execute_decode_batch(ids, positions, slots, output);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.execute_decode_batch(ids, positions, slots, output); },
+        [&](RankEngine& r) { (void)r.execute_decode_batch(ids, positions, slots, 0); });
 }
 std::vector<int> PreparedRecipe::draft(int slot, int pending, int count) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->draft(slot, pending, count);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.draft(slot, pending, count); },
+        [&](RankEngine& r) { (void)r.draft(slot, pending, count); });
 }
 std::vector<std::vector<int>> PreparedRecipe::draft_batch(const std::vector<int> &slots,
                                                          const std::vector<int> &pending, int count) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->draft_batch(slots, pending, count);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.draft_batch(slots, pending, count); },
+        [&](RankEngine& r) { (void)r.draft_batch(slots, pending, count); });
 }
 std::pair<std::vector<std::vector<int>>, Scores> PreparedRecipe::propose_verify_batch(
         const std::vector<int> &slots, const std::vector<int> &pending,
         int count, std::uintptr_t output, std::optional<std::uintptr_t> consumer) {
-    ops::detail::PquantBlasScope scope(impl_->blas);
-    return impl_->propose_verify_batch(slots, pending, count, output, consumer);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.propose_verify_batch(slots, pending, count, output, consumer); },
+        [&](RankEngine& r) { (void)r.propose_verify_batch(slots, pending, count, 0, std::nullopt); });
 }
 Scores PreparedRecipe::verify_batch(const std::vector<int> &slots,
                                     const std::vector<std::vector<int>> &ids, std::uintptr_t output) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->verify_batch(slots, ids, output);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.verify_batch(slots, ids, output); },
+        [&](RankEngine& r) { (void)r.verify_batch(slots, ids, 0); });
 }
 Scores PreparedRecipe::verify(int slot, const std::vector<int> &ids, std::uintptr_t output) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    return impl_->verify(slot, ids, output);
+    return impl_->run_split(
+        [&](RankEngine& r) { return r.verify(slot, ids, output); },
+        [&](RankEngine& r) { (void)r.verify(slot, ids, 0); });
 }
 void PreparedRecipe::commit(int slot, int count) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    impl_->commit(slot, count);
+    impl_->run_all([&](RankEngine& r) { r.commit(slot, count); });
 }
 void PreparedRecipe::commit_batch(const std::vector<int> &slots, const std::vector<int> &counts) {
-    ops::detail::PquantBlasScope numerical(impl_->blas);
-    impl_->commit_batch(slots, counts);
+    impl_->run_all([&](RankEngine& r) { r.commit_batch(slots, counts); });
 }
-void PreparedRecipe::abort(int slot) { impl_->abort(slot); }
+void PreparedRecipe::abort(int slot) {
+    impl_->run_all([slot](RankEngine& r) { r.abort(slot); });
+}
 void PreparedRecipe::close() noexcept { impl_->close(); }
 
-std::vector<int> PreparedRecipe::positions() const { return impl_->positions(); }
-int PreparedRecipe::public_vocabulary() const { return impl_->public_vocabulary(); }
-std::uintptr_t PreparedRecipe::cuda_stream() const { return impl_->cuda_stream(); }
-std::map<std::string, double> PreparedRecipe::timings() const { return impl_->timings(); }
-std::map<std::string, std::size_t> PreparedRecipe::memory() const { return impl_->memory(); }
+std::vector<int> PreparedRecipe::positions() const { return impl_->ranks[0]->positions(); }
+int PreparedRecipe::public_vocabulary() const { return impl_->ranks[0]->public_vocabulary(); }
+std::uintptr_t PreparedRecipe::cuda_stream() const { return impl_->ranks[0]->cuda_stream(); }
+std::map<std::string, double> PreparedRecipe::timings() const { return impl_->ranks[0]->timings(); }
+std::map<std::string, std::size_t> PreparedRecipe::memory() const {
+    auto d = impl_->ranks[0]->memory();
+    for (std::size_t i = 1; i < impl_->ranks.size(); ++i) {
+        const auto m = impl_->ranks[i]->memory();
+        for (const auto& [k, v] : m) d[k] += v;
+    }
+    return d;
+}
 std::map<std::string, std::string> PreparedRecipe::component_bindings() const {
-    return impl_->component_bindings();
+    return impl_->ranks[0]->component_bindings();
 }
 std::map<std::string, std::string> PreparedRecipe::kernel_bindings() const {
-    return impl_->kernel_bindings();
+    return impl_->ranks[0]->kernel_bindings();
 }
 void PreparedRecipe::bind_regions(const std::map<std::string, std::string> &value) {
-    impl_->bind_regions(value);
+    for (auto& r : impl_->ranks) r->bind_regions(value);
 }
 void PreparedRecipe::bind_kernels(const std::map<std::string, std::string> &value) {
-    impl_->bind_kernels(value);
+    for (auto& r : impl_->ranks) r->bind_kernels(value);
 }
 void PreparedRecipe::configure_shi4(const std::vector<std::vector<float>> &clips, bool three) {
-    impl_->configure_shi4(clips, three);
+    for (auto& r : impl_->ranks) r->configure_shi4(clips, three);
 }
 std::vector<std::string> PreparedRecipe::execution_stages() const {
     return {"token_embedding",

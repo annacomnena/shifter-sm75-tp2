@@ -28,7 +28,9 @@ def prepare_program(plan, prepared_path, *, proposal_path=None, three_product_cl
     options = _cuda.RecipeOptions()
     for name, value in {
         'architecture': plan.architecture,
-        'device': c['device'], 'context': c['context_size'], 'chunk': c['batch_size'],
+        'device': c['device'], 'tensor_parallel': c.get('tensor_parallel', 1),
+        'devices': list(c.get('devices', [])),
+        'context': c['context_size'], 'chunk': c['batch_size'],
         'capacity': c['capacity'], 'output_capacity': c['output_capacity'],
         'graphs': c['cuda_graphs'], 'protected_a8': c['protected_a8'],
         'mtp_depth': c.get('mtp_depth', 0), 'optimized_proposal': c.get('mtp_optimized', False),

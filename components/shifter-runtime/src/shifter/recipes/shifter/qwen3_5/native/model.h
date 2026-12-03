@@ -1,10 +1,18 @@
 #pragma once
 
 #include "shifter/recipes/shifter/qwen3_5/native/definition.h"
+#include "shifter/recipes/types/cuda/native/core/buffer.h"
+#include "shifter/recipes/types/cuda/native/core/device.h"
 
 namespace shifter_native::models::qwen3_5 {
 
 class ResolvedLoadPlan;
+
+struct ShardedWeightStorage {
+    std::vector<DeviceBuffer> device_buffers;
+    std::vector<WeightParent> parents;
+    artifact::MaterializationStats stats;
+};
 
 // Local immutable weight storage. Borrowers finish before its backing is released.
 class ModelShard {
@@ -30,17 +38,23 @@ public:
     [[nodiscard]] std::span<const ExpertBankSource> expert_banks() const { return banks_; }
 
     [[nodiscard]] const artifact::MaterializationStats& storage_stats() const {
-        return backing_.stats();
+        return sharded_ ? sharded_->stats : backing_.stats();
     }
 
 private:
     friend std::unique_ptr<ModelShard> materialize_model(ResolvedLoadPlan&&, DeviceContext&,
                                                          const StartupObserver*, const artifact::DirectSqInputs*);
+    friend std::unique_ptr<ModelShard> materialize_tp_shard(const artifact::Reader&,
+                                                            const std::shared_ptr<const ModelDefinition>&,
+                                                            DeviceContext&, int tp_size, int tp_rank);
     ModelShard(std::shared_ptr<const ModelDefinition>, artifact::MaterializedArtifact,
+               std::vector<BoundWeight>, std::vector<ExpertBankSource>);
+    ModelShard(std::shared_ptr<const ModelDefinition>, std::unique_ptr<ShardedWeightStorage>,
                std::vector<BoundWeight>, std::vector<ExpertBankSource>);
 
     std::shared_ptr<const ModelDefinition> definition_;
     artifact::MaterializedArtifact backing_;
+    std::unique_ptr<ShardedWeightStorage> sharded_;
     std::vector<BoundWeight> bound_;
     std::vector<ExpertBankSource> banks_;
 };

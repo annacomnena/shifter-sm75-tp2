@@ -20,6 +20,8 @@ namespace shifter::recipes::qwen35 {
 // Engine-resolved settings. Sampling and scheduler policy are deliberately absent.
 struct RecipeOptions {
     int device = 0, context = 8192, chunk = 4096, capacity = 1, output_capacity = 256;
+    int tensor_parallel = 1;
+    std::vector<int> devices;
     int mtp_depth = 0;
     int verifier_a4_min_columns = 0; // Zero keeps A8 verification.
     bool signed_product_a4_prefill = false;

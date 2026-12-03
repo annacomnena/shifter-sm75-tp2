@@ -224,9 +224,16 @@ void mtp_forward(MtpExecutionView state, const MtpInputs& inputs,
     ops::sigmoid_mul(projection.gate, gated_attention, state.execution);
 
     auto post = workspace::mtp_post_attention(state.workspace, config, columns);
-    ops::linear(gated_attention, parameters.output.weight, post.output, parameters.output.policy,
-                state.workspace, state.execution);
-    ops::residual_add(post.output, stem.residual, state.execution);
+    if (state.tp && state.tp->enabled()) {
+        Tensor partial = state.tp->local_slot_tensor(0, columns, stem.residual.device);
+        ops::linear(gated_attention, parameters.output.weight, partial, parameters.output.policy,
+                    state.workspace, state.execution);
+        ops::p2p_allreduce_residual_bf16(*state.tp, 0, columns, stem.residual, state.execution);
+    } else {
+        ops::linear(gated_attention, parameters.output.weight, post.output,
+                    parameters.output.policy, state.workspace, state.execution);
+        ops::residual_add(post.output, stem.residual, state.execution);
+    }
     ops::rmsnorm(stem.residual, parameters.post_attention_norm, config.rms_norm_eps, true,
                  post.post_mixer_hidden, state.execution);
     {
@@ -234,7 +241,7 @@ void mtp_forward(MtpExecutionView state, const MtpInputs& inputs,
         if (const auto* dense = std::get_if<DenseParameters>(&parameters.ffn)) {
             (state.regions ? *state.regions : default_regions()).dense(post.post_mixer_hidden, *dense, stem.residual, DenseMlpUse::Mtp,
                       state.workspace, state.execution, nullptr, nullptr, 0,
-                      &(state.regions ? *state.regions : default_regions()).projections);
+                      &(state.regions ? *state.regions : default_regions()).projections, state.tp);
         } else {
             const auto& moe = std::get<moe::Parameters>(parameters.ffn);
             (state.regions ? *state.regions : default_regions()).routed(post.post_mixer_hidden, moe, moe.resident, ops::MoeEpilogue::AddResidual,

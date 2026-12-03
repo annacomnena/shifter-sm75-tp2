@@ -139,7 +139,9 @@ class ShifterCudaRecipe:
             raise ValueError('unknown CUDA sampling backend')
         if sampling == 'auto':
             sampling = 'native'
-        configuration=dict(artifact_execution_profile=context.artifact.metadata['contract'].get('execution_profile','portable'),kernel_bindings=dict(kernels.bindings),region_bindings=dict(regions.bindings),shi_execution=shi_profile,sampling_backend=sampling,kv_dtype='bf16' if kv_dtype == 'bfloat16' else kv_dtype,mtp_optimized=bool(depth and proposal_format),mtp_depth=depth,protected_a8=protected_a8,artifact=str(context.artifact.path),device=int(p.get('device',0)),context_size=int(context_size),
+        tp = int(p.get('tensor_parallel', 1))
+        devices = [int(d) for d in p.get('devices', [])]
+        configuration=dict(artifact_execution_profile=context.artifact.metadata['contract'].get('execution_profile','portable'),kernel_bindings=dict(kernels.bindings),region_bindings=dict(regions.bindings),shi_execution=shi_profile,sampling_backend=sampling,kv_dtype='bf16' if kv_dtype == 'bfloat16' else kv_dtype,mtp_optimized=bool(depth and proposal_format),mtp_depth=depth,protected_a8=protected_a8,artifact=str(context.artifact.path),device=int(p.get('device',0)),tensor_parallel=tp,devices=devices,context_size=int(context_size),
             vocabulary=int(context.artifact.metadata["config"]["vocab_size"]),batch_size=int(batch),capacity=capacity,output_capacity=output_capacity,
             cuda_graphs=bool(p.get('cuda_graphs',True)),cache=str(p.get('cache_dir') or Path.home()/'.cache/shifter-runtime'),
             prepared_cache=p.get('prepared_cache', False))

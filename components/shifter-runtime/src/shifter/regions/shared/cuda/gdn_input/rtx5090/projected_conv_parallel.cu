@@ -1,10 +1,18 @@
 #include "shifter/regions/shared/cuda/gdn_input/kernels/projected_conv_parallel.cuh"
 
 namespace shifter_native::ops::detail {
+using ConvGeometryTp2 = GdnConvGeometry<3072, 1024, 1024>;
+
 void launch_gdn_projected_conv_parallel_snapshot(
     const Tensor& projected, const Tensor& conv_weight, const ConstStateFieldView& conv_states,
     const Tensor& valid_columns, const gdn_input::HistoryDestination& destination, Tensor& query,
     Tensor& key, Tensor& value, gdn_input::ProjectedConvKernel, cudaStream_t stream) {
+    if (projected.ne[0] == 5120) {
+        gdn_projected_parallel::launch<32, ConvGeometryTp2>(
+            projected, conv_weight, conv_states, valid_columns, query, key, value,
+            make_snapshot_history_publish(destination, ConvGeometryTp2::channels), stream);
+        return;
+    }
     gdn_projected_parallel::launch<32>(
         projected, conv_weight, conv_states, valid_columns, query, key, value,
         make_snapshot_history_publish(destination, ConvGeometry::channels), stream);
@@ -16,6 +24,12 @@ void launch_gdn_projected_conv_parallel_record(const Tensor& conv_record, const 
                                                Tensor& key, Tensor& value,
                                                gdn_input::ProjectedConvKernel,
                                                cudaStream_t stream) {
+    if (conv_record.ne[0] == 5120) {
+        gdn_projected_parallel::launch<32, ConvGeometryTp2>(
+            conv_record, conv_weight, conv_states, valid_columns, query, key, value,
+            NoHistoryPublish{}, stream);
+        return;
+    }
     gdn_projected_parallel::launch<32>(conv_record, conv_weight, conv_states, valid_columns, query,
                                        key, value, NoHistoryPublish{}, stream);
 }

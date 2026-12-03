@@ -9,6 +9,7 @@
 namespace shifter_native::models::qwen3_5 {
 
 struct ModelDefinition::Impl {
+    std::shared_ptr<const ModelDefinition> base_owner;
     artifact::PreparedResources prepared_resources;
     artifact::ArtifactId artifact_id;
     artifact::MaterializationStats resource_stats;
@@ -156,6 +157,91 @@ std::shared_ptr<const ModelDefinition> read_definition(const artifact::Reader& r
     stats.host_object_count        = out->prepared_resources.objects.size();
     for (const auto& resource : out->prepared_resources.objects)
         stats.retained_host_bytes += resource.data.size();
+    return std::shared_ptr<const ModelDefinition>(new ModelDefinition(std::move(out)));
+}
+
+std::shared_ptr<const ModelDefinition> shard_definition_tp(
+    const std::shared_ptr<const ModelDefinition>& full, int tp_size, int tp_rank) {
+    if (!full) throw artifact::ArtifactError("null ModelDefinition for TP sharding");
+    if (tp_size == 1) return full;
+    if (tp_size != 2 || tp_rank < 0 || tp_rank >= tp_size) {
+        throw std::invalid_argument("TP sharding only supports tp_size == 1 or 2");
+    }
+    const auto& src = *full->impl_;
+    if (!std::holds_alternative<DenseConfig>(src.config.text.ffn)) {
+        throw std::invalid_argument("TP=2 only supports Dense FFN models");
+    }
+    if (!src.config.text.attention ||
+        (src.config.text.attention->num_attention_heads % 2) != 0 ||
+        (src.config.text.attention->num_key_value_heads % 2) != 0) {
+        throw std::invalid_argument("TP=2 requires even attention and KV head counts");
+    }
+    if (src.config.text.gdn &&
+        ((src.config.text.gdn->linear_num_key_heads % 2) != 0 ||
+         (src.config.text.gdn->linear_num_value_heads % 2) != 0)) {
+        throw std::invalid_argument("TP=2 requires even GDN key and value head counts");
+    }
+    auto out              = std::make_unique<ModelDefinition::Impl>();
+    out->base_owner       = full;
+    out->artifact_id      = src.artifact_id;
+    out->resource_stats   = src.resource_stats;
+    out->config           = src.config;
+    out->options          = src.options;
+    out->weights          = src.weights;
+    out->resources        = src.resources;
+    out->info             = src.info;
+    out->references       = src.references;
+    out->banks            = src.banks;
+    out->descriptions     = src.descriptions;
+
+    out->config.text.attention->num_attention_heads /= 2;
+    out->config.text.attention->num_key_value_heads /= 2;
+    if (out->config.text.gdn) {
+        out->config.text.gdn->linear_num_key_heads /= 2;
+        out->config.text.gdn->linear_num_value_heads /= 2;
+    }
+    std::get<DenseConfig>(out->config.text.ffn).intermediate_size /= 2;
+
+    const auto slice_rows = [&](WeightId id) {
+        auto& ref  = out->references.at(id.index);
+        auto& desc = out->descriptions.at(id.index);
+        if (!ref.shape.empty()) ref.shape[0] /= 2;
+        if (!desc.view.shape.empty()) desc.view.shape[0] /= 2;
+    };
+    const auto slice_cols = [&](WeightId id) {
+        auto& ref  = out->references.at(id.index);
+        auto& desc = out->descriptions.at(id.index);
+        if (ref.shape.size() >= 2) ref.shape.back() /= 2;
+        if (desc.view.shape.size() >= 2) desc.view.shape.back() /= 2;
+    };
+    const auto shard_block = [&](const BlockWeights& b) {
+        if (const auto* a = std::get_if<AttentionWeights>(&b.mixer)) {
+            slice_rows(a->query);
+            slice_rows(a->key);
+            slice_rows(a->gate);
+            slice_rows(a->value);
+            slice_cols(a->output);
+        } else {
+            const auto& g = std::get<GdnWeights>(b.mixer);
+            slice_rows(g.query);
+            slice_rows(g.key);
+            slice_rows(g.value);
+            slice_rows(g.z);
+            slice_rows(g.a_projection);
+            slice_rows(g.b_projection);
+            slice_rows(g.a_log);
+            slice_rows(g.dt_bias);
+            slice_cols(g.convolution); // [4, 10240] -> [4, 5120]
+            slice_cols(g.output);
+        }
+        if (const auto* d = std::get_if<DenseWeights>(&b.ffn)) {
+            slice_rows(d->gate);
+            slice_rows(d->up);
+            slice_cols(d->down);
+        }
+    };
+    for (const auto& layer : out->weights.text.layers) shard_block(layer);
+    if (out->weights.mtp) shard_block(out->weights.mtp->layer);
     return std::shared_ptr<const ModelDefinition>(new ModelDefinition(std::move(out)));
 }
 

@@ -33,10 +33,12 @@ Scratch allocate_workspace(Allocator& allocator, const WeightProfile& weights, P
         return 0;
     };
     if (weights.format == Format::PquantPair) {
+        const auto& g = weights.geometry;
         const auto additional = prepared ? extra(prepared->first, 4) + extra(prepared->second, 5) : 0;
         out.pair_backing = allocator.alloc_bytes(
-            pquant_pair_capacity(4096, 12288, 5120, columns, columns, allows_a4(weights.policy))
-                + additional, 256);
+            pquant_pair_capacity(g.query_rows + g.key_rows, g.value_rows * 2, g.input_rows,
+                                 columns, columns, allows_a4(weights.policy)) +
+                additional, 256);
     }
     if (weights.format == Format::PquantInt8 && weights.signed_h512) {
         const auto& g = weights.geometry;

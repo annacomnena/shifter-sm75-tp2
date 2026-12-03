@@ -7,6 +7,7 @@
 #include "shifter/native/include/shifter_native/ops/residual_add.h"
 #include "shifter/native/include/shifter_native/ops/silu_mul.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace shifter_native::models::qwen3_5::execution {
@@ -39,8 +40,11 @@ std::size_t dense_mlp_workspace_bytes(const DenseProfile& parameters, std::int32
         }
         {
             auto scope = layout.scope();
-            (void)layout.alloc_bytes(ops::linear_add_workspace_capacity_bytes(
-                down.qtype, down.n, down.k, parameters.down.policy, first, last));
+            (void)layout.alloc_bytes(std::max(
+                ops::linear_add_workspace_capacity_bytes(
+                    down.qtype, down.n, down.k, parameters.down.policy, first, last),
+                ops::linear_workspace_capacity_bytes(
+                    down.qtype, down.n, down.k, parameters.down.policy, first, last)));
         }
     }
     return layout.peak_bytes(1);
@@ -48,7 +52,8 @@ std::size_t dense_mlp_workspace_bytes(const DenseProfile& parameters, std::int32
 
 void dense_mlp(const Tensor& hidden, const DenseParameters& parameters, Tensor& residual,
                DenseMlpUse use, MemoryArena& workspace, CudaExecutionView execution,
-               const Tensor* norm,Tensor* normalized_scratch,float epsilon,const ops::ProjectionKernels* kernels) {
+               const Tensor* norm,Tensor* normalized_scratch,float epsilon,const ops::ProjectionKernels* kernels,
+               const ops::TpP2pState* tp) {
     const auto& projection = kernels ? *kernels : ops::default_projection_kernels();
     if(norm&&(!normalized_scratch||use!=DenseMlpUse::Text))throw std::invalid_argument("Dense MLP: input normalization requires text scratch");
     auto scope         = workspace.scope();
@@ -64,9 +69,15 @@ void dense_mlp(const Tensor& hidden, const DenseParameters& parameters, Tensor& 
         Tensor activation = workspace.alloc(DType::BF16, {gu.n / 2, columns});
         ops::silu_mul(gate_up.slice(0, 0, gu.n / 2), gate_up.slice(0, gu.n / 2, gu.n / 2),
                       activation, execution);
-        Tensor delta = workspace.alloc(DType::BF16, {down.n, columns});
-        projection.linear(activation, down, delta, parameters.down.policy, workspace, execution);
-        ops::residual_add(delta, residual, execution);
+        if (tp && tp->enabled()) {
+            Tensor delta = tp->local_slot_tensor(1, columns, residual.device);
+            projection.linear(activation, down, delta, parameters.down.policy, workspace, execution);
+            ops::p2p_allreduce_residual_bf16(*tp, 1, columns, residual, execution);
+        } else {
+            Tensor delta = workspace.alloc(DType::BF16, {down.n, columns});
+            projection.linear(activation, down, delta, parameters.down.policy, workspace, execution);
+            ops::residual_add(delta, residual, execution);
+        }
         return;
     }
     Tensor activation = workspace.alloc(DType::BF16, {gu.n / 2, columns});
@@ -75,7 +86,13 @@ void dense_mlp(const Tensor& hidden, const DenseParameters& parameters, Tensor& 
         if(norm)projection.norm_swiglu(hidden,*norm,epsilon,gu,activation,*normalized_scratch,parameters.gate_up.policy,workspace,execution);
         else projection.swiglu(hidden, gu, activation, parameters.gate_up.policy, workspace, execution);
     }
-    projection.add(activation, down, residual, parameters.down.policy, workspace, execution);
+    if (tp && tp->enabled()) {
+        Tensor delta = tp->local_slot_tensor(1, columns, residual.device);
+        projection.linear(activation, down, delta, parameters.down.policy, workspace, execution);
+        ops::p2p_allreduce_residual_bf16(*tp, 1, columns, residual, execution);
+    } else {
+        projection.add(activation, down, residual, parameters.down.policy, workspace, execution);
+    }
 }
 
 } // namespace shifter_native::models::qwen3_5::execution
