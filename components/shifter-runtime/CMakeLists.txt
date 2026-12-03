@@ -64,6 +64,23 @@ if(SHIFTER_BUILD_CUDA)
   target_compile_features(shifter_tp_shard_probe PRIVATE cxx_std_20)
   target_include_directories(shifter_tp_shard_probe PRIVATE ${native_includes})
   target_link_libraries(shifter_tp_shard_probe PRIVATE shifter_native_model_loading)
+
+  # Which S8 GEMM path actually serves the shapes prefill issues. Written while
+  # chasing transpose_s8: the honest answer is "CUTLASS handles them all, but
+  # production still transposes because that is faster."
+  add_executable(shifter_s8_path_probe EXCLUDE_FROM_ALL tests/native/s8_path_probe.cpp)
+  target_compile_features(shifter_s8_path_probe PRIVATE cxx_std_20)
+  target_include_directories(shifter_s8_path_probe PRIVATE ${native_includes})
+  target_link_libraries(shifter_s8_path_probe PRIVATE shifter_native_ops shifter_native_pquant_e0)
+
+  # Peak INT4 Tensor Core throughput. Bounds what the three-product MLP path
+  # can possibly reach, separating "kernel is slow" from "algorithm needs three
+  # passes". Also the source of the corrected 237 TOPS figure.
+  add_executable(shifter_sm75_s4_peak_probe EXCLUDE_FROM_ALL tests/native/sm75_s4_peak_probe.cpp)
+  target_compile_features(shifter_sm75_s4_peak_probe PRIVATE cxx_std_20)
+  target_include_directories(shifter_sm75_s4_peak_probe PRIVATE ${native_includes})
+  # sm75_s4_gemm_strided is defined in the e0 codec library; ops only references it.
+  target_link_libraries(shifter_sm75_s4_peak_probe PRIVATE shifter_native_ops shifter_native_pquant_e0)
   pybind11_add_module(_cuda
     src/shifter/recipes/types/cuda/bindings/cuda.cpp
     src/shifter/processing/cuda/native/binding.cpp)

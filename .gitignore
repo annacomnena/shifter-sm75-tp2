@@ -15,3 +15,6 @@ __pycache__/
 
 # GPU run guard trip file
 /.gpu-trip
+
+# Working notes: experiment history and measurements, deliberately not shipped.
+/wiki/
