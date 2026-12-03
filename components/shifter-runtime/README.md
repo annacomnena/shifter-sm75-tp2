@@ -10,12 +10,14 @@ for inference. Stock llama.cpp cannot load these files yet.
 
 ## Supported serving
 
-We target single-GPU desktop and workstation inference with qualified Shifter
-SQ and SHI checkpoints. Our serving recipes use BF16 and integer activation
-profiles. Qwen defaults to full-head rotated INT8 KV with query protection.
-Plain rotated INT8 and BF16 are also available.
-All model weights and MoE experts must fit the GPU memory budget along with
-request state.
+We support single-GPU desktop/workstation inference and, in **Shifter-SM75**, two-GPU NVLink/P2P Tensor Parallelism (`TP=2`) for dense Qwen3.5 (`qwen3_5`) checkpoints. Our serving recipes use BF16 and integer activation profiles. Qwen defaults to full-head rotated INT8 KV with query protection. Plain rotated INT8 and BF16 are also available. All model weights (or per-rank shards in `TP=2`) and request state must fit the target GPU memory budget.
+
+### SM75 (Turing) and Dual-GPU `TP=2` Execution
+
+- **SM75 port (`CMAKE_CUDA_ARCHITECTURES=75`)**: Adapts shared-memory-bound GDN chunked recurrence and causal attention paths to Turing's `64 KiB` opt-in SMEM limit, wires CUTLASS 4.2.1 SM75 Tensor Core INT4/INT8 GEMM primitives (`sm75_cutlass`), and tracks per-device `cudaFuncSetAttribute` dynamic SMEM configuration in `prepare_shared()`.
+- **Weight & topology sharding (`tp_shard`)**: `shard_definition_tp` and `materialize_tp_shard` split dense Qwen3.5 parameters into two GPU shards (`RowSlice` for packed Attention/GDN/FFN input projections, `GdnConvSlice` `[4, 10240] -> [4, 5120]`, `ColSlice` including `high_bytes` and `H512`/`Balanced` scale planes for `attention/output`, `gdn/output`, `mlp/down`), uploading only each rank's shard to its GPU.
+- **Halved TP=2 kernel geometries**: Attention maps `24/4` heads (`CausalD256H24Kv4`) to `12/2` heads (`CausalD256H12Kv2`); GDN maps `16/48` heads to `8/24` heads (`control`, `gdn_input`, `replay/fold` `48x24`, `pquant_a1s1_pair`, and `split_bf16_features` for MTP).
+- **NVLink P2P AllReduce & concurrency**: Uses bidirectional `cudaDeviceEnablePeerAccess`, monotonic `sys` acquire/release sequence counters (`st.release.sys.global.u64` / `ld.acquire.sys.global.u64`), and ping-pong buffers (`p2p_allreduce_residual_bf16`) that replay safely inside CUDA Graphs, driven concurrently across Rank 0 and a persistent Rank 1 worker thread.
 
 Serving models use Shifter weights or their declared BF16 tensors. The SM120a
 E0M3 path uses the block-scaled FP4 instruction primitive for integer SHI
@@ -65,7 +67,8 @@ For a separate checkout, CMake install, or isolated build environment, pass
 `-Ccmake.define.SHIFTER_QUANT_CUDA_INCLUDE_DIR=/path/to/include`.
 
 For a deployment-specific binary, set the standard CMake architecture option,
-for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES=86` for SM86 or
+for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES=75` for SM75 (RTX 2080 Ti),
+`-Ccmake.define.CMAKE_CUDA_ARCHITECTURES=86` for SM86, or
 `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES=120a` for the optimized Blackwell path.
 A semicolon-separated target list builds a fat binary; shared host dispatch uses
 the feature set supported by every target. This is a build setting, not a change

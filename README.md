@@ -1,9 +1,21 @@
 # Shifter Quantization — Massive Speedups for Local Inference with Hardware-Native Kernels
 
+> **Unofficial fork.** This repository is an unofficial fork of
+> [yufenghuang/shifter](https://github.com/yufenghuang/shifter) that adds Turing
+> (`SM 7.5`) and dual-GPU NVLink Tensor Parallelism (`TP=2`) support. Upstream
+> requires `SM 8.0+` and does not accept these changes, so SM75 behaviour here is
+> maintained independently at
+> [annacomnena/shifter-sm75-tp2](https://github.com/annacomnena/shifter-sm75-tp2).
+> Upstream has not reviewed or endorsed this build.
+> See [FORK.md](FORK.md) for provenance, the list of modifications, and the
+> upstream synchronisation process.
+
 We built Shifter to run quantized language models on local GPUs and serve them
 through an OpenAI-compatible chat API. We designed SQ and SHI to keep weights
 compact in GPU memory and use native integer matrix operations for inference.
-Shifter supports single-GPU, text-only serving on Linux with NVIDIA CUDA.
+This fork (**Shifter-SM75**) extends Shifter to Turing (`SM 7.5`, e.g., dual RTX 2080 Ti)
+and adds dual-GPU **NVLink Tensor Parallelism (`TP=2`)** for Qwen3.5 dense models,
+in addition to single-GPU serving on Linux with NVIDIA CUDA.
 
 [Read the paper](https://arxiv.org/abs/2611.33080)
 
@@ -63,8 +75,14 @@ directly. Check the
 repository with your Python environment active.
 
 ```sh
-git clone https://github.com/yufenghuang/shifter.git
-cd shifter
+git clone https://github.com/annacomnena/shifter-sm75-tp2.git
+cd shifter-sm75-tp2
+```
+
+For RTX 20-series Turing GPUs (such as RTX 2080 Ti, `SM 7.5`, including dual-GPU NVLink `TP=2`), build with SM75 enabled:
+
+```sh
+pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=75
 ```
 
 For RTX 50-series GPUs, use the optimized Blackwell build.
@@ -84,9 +102,9 @@ pip install .
 | Requirement | Supported configuration |
 | --- | --- |
 | Host | Linux x86-64 or AArch64 |
-| GPU | One NVIDIA GPU with compute capability 8.0 or later and a driver compatible with the CUDA Toolkit |
+| GPU | One NVIDIA GPU with compute capability 7.5 or later (SM 7.5 Turing supported via CUTLASS; SM 8.0+ for Ampere/Ada/Blackwell), or two NVLink/P2P-capable SM 7.5+ GPUs for Qwen3.5 dense `TP=2` |
 | Python | 3.10 or later |
-| Source build | C and C++20 compilers, CMake 3.28 or later, and CUDA Toolkit 13.2 or later in the 13.x series |
+| Source build | C and C++20 compilers, CMake 3.28 or later, and CUDA Toolkit 13.0 or later in the 13.x series |
 | GPU memory | Enough VRAM for the model weights and request state at your chosen context size and concurrency |
 
 See the [installation guide](docs/install.md) for GPU-specific builds and troubleshooting.
@@ -136,6 +154,28 @@ bandwidth (R² = 0.939–0.970). The dashed lines show linear fits.
 
 We describe our benchmark methods and report the full results in
 [Shifter Quantization: Compact Representations for Native Integer Computation](https://arxiv.org/abs/2611.33080).
+
+## Shifter-SM75 Dual-GPU (`TP=2`) Verification Summary
+
+> **Scope:** every number below comes from synthetic Qwen3.5-27B-dimension
+> artifacts generated in `/tmp`, not from a downloaded GGUF checkpoint. Real
+> 27B weights, WikiText-2 perplexity, and the KL comparison that upstream
+> requests for precision changes have **not** been run. Treat these as
+> architecture-level validation, not production benchmarks.
+
+On `2× RTX 2080 Ti 22GB` (`SM 7.5` over NVLink, CUDA 13.0), the Shifter-SM75 fork implements CUTLASS INT4/INT8 SM75 Tensor Core kernels, 64 KiB shared-memory attention/GDN adaptation, per-device dynamic shared memory configuration, weight/topology sharding for Qwen3.5 dense models (`RowSlice`, `ColSlice`, `GdnConvSlice`), and CUDA-Graph-compatible P2P residual AllReduce (`st.release.sys` / `ld.acquire.sys`, `~10.75 us` per `M=4, H=5120` AllReduce).
+
+Measured end-to-end on synthetic Qwen3.5-27B-dimension artifacts (`64` shared layers: `48 GDN + 16 Full Attention + 64 Dense SwiGLU + MTP3`, `vocab=1024`; continuous batching, Paged INT8 KV, and CUDA Graphs enabled; real downloaded GGUF weights not yet benchmarked):
+
+| Workload (`64L`, `2× RTX 2080 Ti SM75`) | TP=1 | TP=2 (NVLink) | Speedup | Parity (`TP=1 vs TP=2`) |
+| --- | ---: | ---: | ---: | --- |
+| `PQ_INT8` Prefill (512 tok steady) | 1,089.2 tok/s | 1,776.5 tok/s | **1.63×** | `cos = 0.99936` (`A16Only`, `argmax_eq = True`) |
+| `PQ_INT8` Batch-1 Decode (20 steps) | 15.2 tok/s (65.96 ms) | 28.2 tok/s (35.52 ms) | **1.86×** | `cos > 0.999`, `argmax_eq = True` (4L) |
+| `PQ_INT8` Batch-2 Decode (20 steps) | 15.7 tok/s (127.20 ms) | 29.9 tok/s (66.89 ms) | **1.90×** | `cos > 0.999` (4L Batch-4) |
+| `PQ_INT8` Batch-2 MTP3 (4 tok/slot/rnd) | 56.1 cand tok/s | 102.7 cand tok/s | **1.83×** | Exact draft match on `A16Only` (`min_cos = 0.99932`) |
+| `PQ4+PQ5` Prefill (512 tok steady) | 1,243.7 tok/s | 1,974.7 tok/s | **1.59×** | `cos = 0.99385`, `argmax_eq = True` |
+| `PQ4+PQ5` Batch-1 Decode (20 steps) | 30.6 tok/s (32.67 ms) | 52.0 tok/s (19.23 ms) | **1.70×** | — |
+| `PQ4+PQ5` Batch-2 MTP3 (4 tok/slot/rnd) | 60.9 cand tok/s | 109.7 cand tok/s | **1.80×** | — |
 
 ## Learn more
 

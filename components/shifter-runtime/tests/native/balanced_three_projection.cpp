@@ -128,25 +128,33 @@ void check_projection(DeviceContext& device, int rows, int columns, int tokens) 
             tuned_arena.peak_used() > tuned_bytes)
             throw std::runtime_error("tuned balanced projection differs from the general binding");
     }
-    const auto tile_bytes = std::size_t(rows) * columns * 9 / 16;
-    const auto properties = shifter_binding::device_properties(device.device().index());
-    const bool three_stage = ops_detail::supports_balanced_three_stage_wide(full, 2, tokens, properties);
-    DeviceBuffer tiled_scratch(device.device(), tile_bytes);
-    ops_detail::prepare_balanced_tiled_weight(full, tiled_scratch.data(), tiled_scratch.size(),
-                                              device.stream());
-    ops_detail::balanced_three_projection(x, full, output, arena, device.stream(), 2);
-    device.synchronize();
-    std::vector<std::uint16_t> tiled(elements);
-    fused_out.copy_to_host(tiled.data(), elements * 2);
-    if (actual != tiled)
-        throw std::runtime_error("tiled balanced projection changed the numerical result");
-    if (three_stage) {
-        full.shi_three_stage_wide = true;
+    // The tiled balanced layout is a Blackwell throughput schedule. SM75 keeps the
+    // general packed layout, so only compare tiled output where it is selected.
+    if (device.compute_capability() < 80) {
+        std::cout << rows << 'x' << columns << " T=" << tokens
+                  << " tiled layout skipped below SM80\n";
+    } else {
+        const auto tile_bytes = std::size_t(rows) * columns * 9 / 16;
+        const auto properties = shifter_binding::device_properties(device.device().index());
+        const bool three_stage =
+            ops_detail::supports_balanced_three_stage_wide(full, 2, tokens, properties);
+        DeviceBuffer tiled_scratch(device.device(), tile_bytes);
+        ops_detail::prepare_balanced_tiled_weight(full, tiled_scratch.data(), tiled_scratch.size(),
+                                                  device.stream());
         ops_detail::balanced_three_projection(x, full, output, arena, device.stream(), 2);
         device.synchronize();
+        std::vector<std::uint16_t> tiled(elements);
         fused_out.copy_to_host(tiled.data(), elements * 2);
         if (actual != tiled)
-            throw std::runtime_error("three-stage gate/up changed the BF16 output");
+            throw std::runtime_error("tiled balanced projection changed the numerical result");
+        if (three_stage) {
+            full.shi_three_stage_wide = true;
+            ops_detail::balanced_three_projection(x, full, output, arena, device.stream(), 2);
+            device.synchronize();
+            fused_out.copy_to_host(tiled.data(), elements * 2);
+            if (actual != tiled)
+                throw std::runtime_error("three-stage gate/up changed the BF16 output");
+        }
     }
     std::uint64_t checksum = 14695981039346656037ULL;
     for (std::uint16_t word : actual) {

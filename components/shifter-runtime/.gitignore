@@ -7,3 +7,5 @@ build/
 .agent-tmp/
 *.egg-info/
 dist/
+
+build-sm75/

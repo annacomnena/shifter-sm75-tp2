@@ -9,6 +9,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
+      - name: Check release infrastructure for this fork
+        env:
+          AVAILABLE: ${{ vars.SHIFTER_RELEASE_INFRA }}
+        run: |
+          # Upstream publishes from self-hosted `sm8x`/`sm120a` runners and a
+          # signing pipeline that this fork does not operate. Keep the workflow
+          # for reference and opt in only where that infrastructure exists.
+          if [[ "${AVAILABLE}" != "true" ]]; then
+            echo "::error::This fork does not operate the upstream release runners or the PyPI launcher pipeline. Set the repository variable SHIFTER_RELEASE_INFRA=true only on infrastructure that mirrors upstream."
+            exit 1
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false

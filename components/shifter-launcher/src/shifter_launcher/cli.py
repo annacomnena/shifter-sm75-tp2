@@ -16,7 +16,9 @@ import tarfile
 import tempfile
 from urllib.request import urlopen
 
-RELEASES = "https://github.com/yufenghuang/shifter/releases"
+RELEASES = os.environ.get(
+    "SHIFTER_RELEASES_URL", "https://github.com/yufenghuang/shifter/releases"
+).rstrip("/")
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 ASSET = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*")
 PYTHON_ARCHIVE = re.compile(r"shifter-python-(3\.12\.[0-9]+)-linux-x86_64\.tar\.gz")

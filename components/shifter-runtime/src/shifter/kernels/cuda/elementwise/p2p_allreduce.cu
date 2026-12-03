@@ -1,0 +1,124 @@
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
+#include "shifter/kernels/cuda/common/cuda/memory.cuh"
+#include "shifter/recipes/types/cuda/native/core/device.h"
+#include "shifter/recipes/types/cuda/native/core/platform.h"
+
+#include <cuda_bf16.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+
+namespace shifter_native::ops {
+namespace {
+
+__global__ void p2p_sync_kernel(unsigned long long* local_seq,
+                                const volatile unsigned long long* peer_seq) {
+    const unsigned long long next = *local_seq + 1ULL;
+    __threadfence_system();
+    asm volatile("st.release.sys.global.u64 [%0], %1;" :: "l"(local_seq), "l"(next) : "memory");
+    for (;;) {
+        unsigned long long observed = 0ULL;
+        asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
+                     : "=l"(observed)
+                     : "l"(peer_seq)
+                     : "memory");
+        if (observed >= next) break;
+        __nanosleep(50);
+    }
+    __threadfence_system();
+}
+
+struct alignas(16) Bf16x8 {
+    __nv_bfloat162 pair[4];
+};
+
+__launch_bounds__(256) __global__ void p2p_allreduce_residual_bf16x8_kernel(
+    const Bf16x8* __restrict__ local, const Bf16x8* __restrict__ peer,
+    Bf16x8* __restrict__ residual, std::int64_t packs) {
+    const std::int64_t start  = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = start; i < packs; i += stride) {
+        const Bf16x8 lv = local[i];
+        const Bf16x8 pv = peer[i];
+        Bf16x8 rv       = residual[i];
+#pragma unroll
+        for (int pair = 0; pair < 4; ++pair) {
+            const float r0 = __low2float(rv.pair[pair]);
+            const float r1 = __high2float(rv.pair[pair]);
+            const float a0 = __low2float(lv.pair[pair]) + __low2float(pv.pair[pair]);
+            const float a1 = __high2float(lv.pair[pair]) + __high2float(pv.pair[pair]);
+            rv.pair[pair]  = __floats2bfloat162_rn(r0 + a0, r1 + a1);
+        }
+        residual[i] = rv;
+    }
+}
+
+__global__ void p2p_allreduce_residual_scalar_kernel(const __nv_bfloat16* __restrict__ local,
+                                                     const __nv_bfloat16* __restrict__ peer,
+                                                     __nv_bfloat16* __restrict__ residual,
+                                                     std::int64_t n) {
+    const std::int64_t start  = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = start; i < n; i += stride) {
+        const float sum = __bfloat162float(local[i]) + __bfloat162float(peer[i]);
+        residual[i]     = __float2bfloat16_rn(__bfloat162float(residual[i]) + sum);
+    }
+}
+
+} // namespace
+
+void p2p_allreduce_residual_bf16(const TpP2pState& tp, int slot, std::int32_t tokens,
+                                 Tensor& residual, CudaExecutionView execution) {
+    if (!tp.enabled()) { throw std::invalid_argument("p2p_allreduce_residual_bf16: TP state disabled"); }
+    if (slot < 0 || slot > 1) {
+        throw std::invalid_argument("p2p_allreduce_residual_bf16: invalid ping-pong slot");
+    }
+    if (tokens < 0 || tokens > tp.max_tokens) {
+        throw std::invalid_argument("p2p_allreduce_residual_bf16: tokens exceed P2P buffer capacity");
+    }
+    if (tokens == 0) return;
+    if (residual.dtype != DType::BF16 || residual.ne[0] != tp.hidden_size ||
+        residual.ne[1] != tokens || residual.ne[2] != 1 || residual.ne[3] != 1) {
+        throw std::invalid_argument("p2p_allreduce_residual_bf16: invalid residual shape or dtype");
+    }
+    if (residual.device != execution.device() || !residual.is_contiguous() || !residual.data) {
+        throw std::invalid_argument("p2p_allreduce_residual_bf16: invalid residual storage");
+    }
+    const void* local_ptr = tp.local_slots[slot];
+    const void* peer_ptr  = tp.peer_slots[slot];
+    if (!local_ptr || !peer_ptr) {
+        throw std::invalid_argument("p2p_allreduce_residual_bf16: null P2P slot buffer");
+    }
+
+    const cudaStream_t stream = execution.stream();
+    p2p_sync_kernel<<<1, 1, 0, stream>>>(tp.local_seq, tp.peer_seq);
+    CUDA_CHECK(cudaGetLastError());
+
+    const std::int64_t numel = static_cast<std::int64_t>(tp.hidden_size) * tokens;
+    constexpr std::int64_t kBlock = 256;
+    const auto is_aligned_16 = [](const void* p) {
+        return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0U;
+    };
+    if ((numel % 8) == 0 && is_aligned_16(local_ptr) && is_aligned_16(peer_ptr) &&
+        is_aligned_16(residual.data)) {
+        const std::int64_t packs = numel / 8;
+        const std::int64_t grid  = std::min<std::int64_t>(
+            (packs + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_allreduce_residual_bf16x8_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const Bf16x8*>(local_ptr),
+            static_cast<const Bf16x8*>(peer_ptr),
+            static_cast<Bf16x8*>(residual.data), packs);
+    } else {
+        const std::int64_t grid = std::min<std::int64_t>(
+            (numel + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_allreduce_residual_scalar_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(local_ptr),
+            static_cast<const __nv_bfloat16*>(peer_ptr),
+            static_cast<__nv_bfloat16*>(residual.data), numel);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace shifter_native::ops

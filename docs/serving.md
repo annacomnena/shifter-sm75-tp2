@@ -190,3 +190,11 @@ Other model and generation options belong in the profile.
 | `virtual_models` | Map public model IDs to entries with a `logical_model` target and optional generation defaults. Prefix an override key with `_` to lock it for that virtual model. |
 | `device` | CUDA device index, default `0`. |
 | `cuda_graphs` | Enable CUDA graph replay, default `true`. |
+
+## Dual-GPU Tensor Parallelism (`TP=2`, SM75+)
+
+Shifter-SM75 adds two-GPU NVLink/P2P Tensor Parallelism (`TP=2`) for dense Qwen3.5 (`qwen3_5`) native CUDA execution, covering GDN linear attention, Full Attention (`CausalD256H12Kv2`, INT8 rotated KV or BF16 KV), Dense SwiGLU FFN, Continuous Batching, CUDA Graphs, and MTP3.
+
+- **Current interface**: `tensor_parallel` (`1` or `2`) and `devices` (two distinct CUDA ordinals, e.g. `[0, 1]`) are exposed on `_cuda.RecipeOptions`, the C++ `PreparedRecipe` / `RecipeOptions` API, and the Qwen3.5 CUDA recipe builder (`shifter/recipes/shifter/cuda.py` and `cuda_program.py`).
+- **Requirements**: Bidirectional P2P access (`cudaDeviceCanAccessPeer` in both directions; NVLink recommended), dense `qwen3_5` topology with even attention/KV/GDN head counts, and `M128`/`K512`-aligned panel matrices for PQuant row/column sharding.
+- **Note on top-level CLI / YAML profiles**: The strict Pydantic `Profile` schema (`shifter.configuration.Profile`) and `shifter serve` CLI flags currently validate single-GPU `device` keys; use `_cuda.prepare_recipe` / `RecipeOptions` directly when running `TP=2` dual-GPU inference.

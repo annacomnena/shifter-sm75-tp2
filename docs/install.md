@@ -70,8 +70,8 @@ For your first inference request, see the [README quickstart](../README.md#quick
 |---|---|
 | Host | Linux x86-64 or AArch64 |
 | Python | 3.10 or later |
-| Build tools | C and C++20 compilers, CMake 3.28 or later, CUDA Toolkit 13.2 or later in the 13.x series |
-| GPU | NVIDIA compute capability 8.0 or later and a driver compatible with the toolkit |
+| Build tools | C and C++20 compilers, CMake 3.28 or later, CUDA Toolkit 13.0 or later in the 13.x series |
+| GPU | NVIDIA compute capability 7.5 or later (SM 7.5 Turing supported via CUTLASS; SM 8.0+ for Ampere/Ada/Blackwell) and a compatible driver |
 
 The source build uses the installed CUDA Toolkit and compiler. Pip installs
 the CUDA runtime and cuBLAS for the resulting CUDA wheel. The installed
@@ -84,9 +84,16 @@ GPU to use its architecture-specific kernels.
 
 | GPU | Value for `CMAKE_CUDA_ARCHITECTURES` |
 |---|---|
+| RTX 2080 Ti (Turing, SM75, single or NVLink `TP=2`) | `75` |
 | RTX 3090 or RTX A6000 | `86` |
 | RTX 4090 | `89` |
 | RTX 5090 | `120a` |
+
+For an RTX 2080 Ti (`SM 7.5`) build:
+
+```sh
+python -m pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=75
+```
 
 For the optimized RTX 5090 build:
 
