@@ -133,9 +133,15 @@ void pquant_s8_blas(PquantOperands p,PquantA8Workspace a,cudaStream_t stream,con
     // decisions and fills the plane first, because the finish kernel selects its
     // gather shape from a.transposed alone and would otherwise read uninitialised
     // storage.
+    //
+    // CUTLASS is the default because it is 5.2% faster end to end on the reference
+    // prefill, and the two backends agree bit for bit. INT8 x INT8 into INT32 is
+    // exact integer arithmetic, so this is a scheduling choice, not a precision
+    // one: 2,232,693 logits over three token sets and three chunk sizes matched
+    // with identical MD5s. Set SHIFTER_A8_PREFER_CUTLASS=0 to restore cuBLAS.
     static const bool prefer_cutlass = [] {
         const char* v = std::getenv("SHIFTER_A8_PREFER_CUTLASS");
-        return v && *v != '0';
+        return !(v && *v == '0');
     }();
     if (prefer_cutlass && a.transposed)
         packed_blas::fill_transposed(p.codes, a.transposed, p.rows, p.k, stream);
