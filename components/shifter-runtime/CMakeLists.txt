@@ -81,6 +81,12 @@ if(SHIFTER_BUILD_CUDA)
   target_include_directories(shifter_sm75_s4_peak_probe PRIVATE ${native_includes})
   # sm75_s4_gemm_strided is defined in the e0 codec library; ops only references it.
   target_link_libraries(shifter_sm75_s4_peak_probe PRIVATE shifter_native_ops shifter_native_pquant_e0)
+  # Peak INT8 Tensor Core throughput. Bounds the A8 path (attention and GDN
+  # projections) and separates GEMM efficiency from quantize/finish overhead.
+  add_executable(shifter_sm75_s8_peak_probe EXCLUDE_FROM_ALL tests/native/sm75_s8_peak_probe.cpp)
+  target_compile_features(shifter_sm75_s8_peak_probe PRIVATE cxx_std_20)
+  target_include_directories(shifter_sm75_s8_peak_probe PRIVATE ${native_includes})
+  target_link_libraries(shifter_sm75_s8_peak_probe PRIVATE shifter_native_ops shifter_native_pquant_e0)
   pybind11_add_module(_cuda
     src/shifter/recipes/types/cuda/bindings/cuda.cpp
     src/shifter/processing/cuda/native/binding.cpp)

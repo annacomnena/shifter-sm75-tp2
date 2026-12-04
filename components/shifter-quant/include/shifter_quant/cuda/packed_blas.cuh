@@ -110,12 +110,17 @@ static __global__ void transpose_s8(const signed char* x,signed char* y,int n,in
  }
 }
 
+inline void fill_transposed(const void* codes, signed char* plane, int rows, int k,
+                            cudaStream_t stream) {
+    transpose_s8<<<dim3(k/128,rows/128),256,0,stream>>>(
+        reinterpret_cast<const signed char*>(codes),plane,rows,k);
+}
+
 inline void begin_s8(cublasHandle_t handle, PquantOperands p, PquantA8Workspace a,
                       cudaStream_t stream) {
     check(cublasSetStream(handle,stream));
     check(cublasSetWorkspace(handle,a.blas_workspace,4*1024*1024));
-    if(a.transposed)transpose_s8<<<dim3(p.k/128,p.rows/128),256,0,stream>>>(
-        reinterpret_cast<const signed char*>(p.codes),a.transposed,p.rows,p.k);
+    if(a.transposed)fill_transposed(p.codes,a.transposed,p.rows,p.k,stream);
 }
 
 inline void bf16_product(cublasHandle_t handle, const __nv_bfloat16* weight,const __nv_bfloat16* input,float* output,

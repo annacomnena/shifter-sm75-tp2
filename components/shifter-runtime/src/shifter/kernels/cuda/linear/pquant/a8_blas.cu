@@ -5,6 +5,7 @@
 #include "shifter/recipes/types/cuda/native/core/platform.h"
 #include "shifter/kernels/cuda/linear/pquant/blas.h"
 #include "shifter_quant/cuda/packed_blas.cuh"
+#include <cstdlib>
 #include <memory>
 namespace shifter_native::ops::detail {
 namespace {
@@ -125,7 +126,20 @@ bool sm75_s8_gemm_strided(const signed char* a, int lda, const signed char* w, i
 void pquant_s8_blas(PquantOperands p,PquantA8Workspace a,cudaStream_t stream,const PquantDomains* explicit_domains) {
     const auto domains = explicit_domains ? *explicit_domains : pquant_domains(p.rows,a.shared_input_scales);
 #if SHIFTER_NATIVE_HAS_SM75_CUTLASS
-    if (!a.transposed) {
+    // The transposed plane is consumed only by the outlier-correction finish;
+    // sm75_s8_gemm_strided reads p.codes, a.codes and a.accum and never touches it.
+    // The historical precedence below makes the two mutually exclusive, so a
+    // resident INT8 weight can never use this GEMM. The switch separates those
+    // decisions and fills the plane first, because the finish kernel selects its
+    // gather shape from a.transposed alone and would otherwise read uninitialised
+    // storage.
+    static const bool prefer_cutlass = [] {
+        const char* v = std::getenv("SHIFTER_A8_PREFER_CUTLASS");
+        return v && *v != '0';
+    }();
+    if (prefer_cutlass && a.transposed)
+        packed_blas::fill_transposed(p.codes, a.transposed, p.rows, p.k, stream);
+    if (prefer_cutlass || !a.transposed) {
         bool all_ok = true;
         for (int d = 0; d < domains.count; ++d) {
             const int lo = domains.begin[d];
