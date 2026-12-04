@@ -6,6 +6,8 @@
 #endif
 #include "shifter/recipes/types/cuda/native/core/device.h"
 #include "shifter/recipes/types/cuda/native/core/layout.h"
+#include <cstdlib>
+#include <cstdio>
 #include <stdexcept>
 namespace shifter_native::ops::detail {
 namespace balanced_three {
@@ -187,8 +189,19 @@ void balanced_three_projection(const Tensor& x,const Weight& w,Tensor& y,MemoryA
          switch (k) {
          case 5120: launch_prep.template operator()<5120>(); break;
          case 6144: launch_prep.template operator()<6144>(); break;
+         case 8704: launch_prep.template operator()<8704>(); break;
          case 17408: launch_prep.template operator()<17408>(); break;
          default: launch_prep.template operator()<0>(); break;
+         }
+         // Diagnostic: SHIFTER_B3_TRACE_K reports which template the switch picked.
+         // The generic K=0 path measured 542.7 us against 210.9 us for the specialised
+         // one, so which k falls through to default decides whether this is a missed
+         // case or a shape that genuinely cannot be specialised.
+         if (std::getenv("SHIFTER_B3_TRACE_K")) {
+             const int bucket =
+                 (k == 5120 || k == 6144 || k == 8704 || k == 17408) ? k : 0;
+             std::fprintf(stderr, "[b3] k=%d t=%d n=%d op=%d compact=%d -> prepare<%d>\n", k, t, w.n,
+                          op, int(compact), bucket);
          }
          const int row_base = d * domain_rows;
          const unsigned char* a_dom = s.codes + std::size_t(d) * t * kt / 2;
