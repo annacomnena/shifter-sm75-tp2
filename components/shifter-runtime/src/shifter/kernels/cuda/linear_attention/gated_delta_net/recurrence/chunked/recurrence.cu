@@ -5,6 +5,8 @@
 #include "shifter/kernels/cuda/common/cuda/mma.cuh"
 #include "shifter/kernels/cuda/common/cuda/memory.cuh"
 
+#include <cstdlib>
+
 namespace shifter_native::ops::detail::gated_delta_net::chunked {
 namespace {
 
@@ -149,7 +151,7 @@ __device__ __forceinline__ void store_output(const RecurrenceOperands& args, flo
     }
 }
 
-template <int DV>
+template <int DV, int ILP>
 __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurrence_kernel(
     RecurrenceOperands args, const QkChunk* __restrict__ qk_workspace,
     const ControlChunk* __restrict__ control_workspace) {
@@ -214,7 +216,14 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
         float history[NPW][4]{};
 
         if constexpr (NT >= kWarps) {
-            float prediction[NPW][4]{};
+            // ILP=1 keeps the production reduction exactly: both halves of each k step
+            // accumulate into one set, in the original order. ILP=2 sends them to two
+            // independent sets so the MMA chain is half as long, and merges at the end.
+            // The split is legal because qk.k, qk.q and sm.snapshot are read-only here
+            // (the snapshot is written once, before the loop), so the k steps are a
+            // pure reduction with no loop-carried dependency.
+            // The merge changes the summation order, so ILP=2 is not bit-identical.
+            float prediction[ILP][NPW][4]{};
 #pragma unroll
             for (int k = 0; k < kStateDim; k += 16) {
                 unsigned ka0[4], ka1[4], qa[4];
@@ -228,12 +237,16 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
                     const float b1 = sm.snapshot[value_index<DV>(k + 2 * t + 1, n * 8 + g)];
                     const float b2 = sm.snapshot[value_index<DV>(k + 2 * t + 8, n * 8 + g)];
                     const float b3 = sm.snapshot[value_index<DV>(k + 2 * t + 9, n * 8 + g)];
-                    common::mma_tf32_bits(prediction[ni][0], prediction[ni][1], prediction[ni][2],
-                                          prediction[ni][3], ka0[0], ka0[1], ka0[2], ka0[3],
-                                          __float_as_uint(b0), __float_as_uint(b1));
-                    common::mma_tf32_bits(prediction[ni][0], prediction[ni][1], prediction[ni][2],
-                                          prediction[ni][3], ka1[0], ka1[1], ka1[2], ka1[3],
-                                          __float_as_uint(b2), __float_as_uint(b3));
+                    const int s0 = 0;
+                    const int s1 = ILP > 1 ? 1 : 0;
+                    common::mma_tf32_bits(prediction[s0][ni][0], prediction[s0][ni][1],
+                                          prediction[s0][ni][2], prediction[s0][ni][3], ka0[0],
+                                          ka0[1], ka0[2], ka0[3], __float_as_uint(b0),
+                                          __float_as_uint(b1));
+                    common::mma_tf32_bits(prediction[s1][ni][0], prediction[s1][ni][1],
+                                          prediction[s1][ni][2], prediction[s1][ni][3], ka1[0],
+                                          ka1[1], ka1[2], ka1[3], __float_as_uint(b2),
+                                          __float_as_uint(b3));
                     common::mma_bf16(history[ni][0], history[ni][1], history[ni][2], history[ni][3],
                                      qa[0], qa[1], qa[2], qa[3], common::pack_bf16x2(b0, b1),
                                      common::pack_bf16x2(b2, b3));
@@ -241,8 +254,14 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
             }
 #pragma unroll
             for (int ni = 0; ni < NPW; ++ni) {
-                store_residual<DV>(sm.delta, stage.value, prediction[ni], p.prefix,
-                                   warp + ni * kWarps, lane);
+                float merged[4];
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    merged[j] = prediction[0][ni][j];
+                    for (int s = 1; s < ILP; ++s) merged[j] += prediction[s][ni][j];
+                }
+                store_residual<DV>(sm.delta, stage.value, merged, p.prefix, warp + ni * kWarps,
+                                   lane);
             }
         } else {
             if (warp < 2 * NT) {
@@ -364,30 +383,54 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
     }
 }
 
-template <int DV>
+template <int DV, int ILP>
 void launch(const RecurrenceOperands& args, const QkChunk* qk, const ControlChunk* control,
             cudaStream_t stream) {
     constexpr int shared_bytes = sizeof(RecurrenceShared<DV>);
-    (void)common::prepare_shared<shared_bytes, chunk_recurrence_kernel<DV>, true>();
-    chunk_recurrence_kernel<DV>
+    (void)common::prepare_shared<shared_bytes, chunk_recurrence_kernel<DV, ILP>, true>();
+    chunk_recurrence_kernel<DV, ILP>
         <<<args.value_heads*(kStateDim / DV), kThreads<DV>, shared_bytes, stream>>>(args, qk,
-                                                                                    control);
+                                                                                     control);
     CUDA_CHECK(cudaGetLastError());
+}
+
+// Experiment override for the prediction reduction's dependency chain. Unset keeps the
+// production single-accumulator path bit-for-bit; see the kernel comment for why the
+// split is legal and why ILP=2 is not bit-identical.
+inline int prediction_ilp() {
+    static const int pinned = [] {
+        const char* env = std::getenv("SHIFTER_GATED_DELTA_PREDICT_ILP");
+        const int v     = env ? std::atoi(env) : 1;
+        return (v == 2) ? 2 : 1;
+    }();
+    return pinned;
 }
 
 } // namespace
 
 void launch_recurrence(const RecurrenceOperands& args, const QkChunk* qk,
                        const ControlChunk* control, int value_tile, cudaStream_t stream) {
+    if (prediction_ilp() == 2) {
+        switch (value_tile) {
+        case 64:
+            return launch<64, 2>(args, qk, control, stream);
+        case 32:
+            return launch<32, 2>(args, qk, control, stream);
+        case 16:
+            return launch<16, 2>(args, qk, control, stream);
+        case 8:
+            return launch<8, 2>(args, qk, control, stream);
+        }
+    }
     switch (value_tile) {
     case 64:
-        return launch<64>(args, qk, control, stream);
+        return launch<64, 1>(args, qk, control, stream);
     case 32:
-        return launch<32>(args, qk, control, stream);
+        return launch<32, 1>(args, qk, control, stream);
     case 16:
-        return launch<16>(args, qk, control, stream);
+        return launch<16, 1>(args, qk, control, stream);
     case 8:
-        return launch<8>(args, qk, control, stream);
+        return launch<8, 1>(args, qk, control, stream);
     }
     throw std::logic_error("linear attention: invalid recurrence value tile");
 }
