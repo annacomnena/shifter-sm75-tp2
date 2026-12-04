@@ -19,7 +19,11 @@ namespace shifter::recipes::qwen35 {
 
 // Engine-resolved settings. Sampling and scheduler policy are deliberately absent.
 struct RecipeOptions {
-    int device = 0, context = 8192, chunk = 4096, capacity = 1, output_capacity = 256;
+    // 2048 is the measured throughput optimum on the reference SM75 TP=2
+    // prefill: 2500-2541 tok/s against 2199 at 512 and 2464 at 4096, where the
+    // CUTLASS tile selection regresses. Larger chunks buy throughput at a
+    // threefold time-to-first-token cost.
+    int device = 0, context = 8192, chunk = 2048, capacity = 1, output_capacity = 256;
     int tensor_parallel = 1;
     std::vector<int> devices;
     int mtp_depth = 0;

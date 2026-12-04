@@ -10,28 +10,9 @@
 namespace shifter_native::ops::detail {
 namespace balanced_three {
 #if SHIFTER_NATIVE_HAS_SM75_CUTLASS
-__global__ void sm75_fold01_kernel(float* __restrict__ tmp0, const float* __restrict__ tmp1,
-                                   const float* __restrict__ sa,
-                                   const float* __restrict__ weight_sum_scale,
-                                   const bf* __restrict__ output_scale, int t, int domain_rows,
-                                   int row_base, int k, bool compact) {
-    const std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    const std::size_t total = std::size_t(t) * domain_rows;
-    if (idx >= total) return;
-    const int token = static_cast<int>(idx / domain_rows);
-    const int local_row = static_cast<int>(idx % domain_rows);
-    const int row = row_base + local_row;
-    const std::size_t scale_index =
-        compact ? std::size_t(row) : std::size_t(row / 128) * (128 + k) + (row % 128);
-    const float co = __bfloat162float(output_scale[scale_index]);
-    const float sw2 = co * weight_sum_scale[row];
-    const float scale0 = (sa[token] / sa[t + token]) * (co / co);
-    const float scale1 = (sa[t + token] / sa[2 * t + token]) * (co / sw2);
-    tmp0[idx] = __fmul_rn(__fadd_rn(__fmul_rn(tmp0[idx], scale0), tmp1[idx]), scale1);
-}
-
 template <int Mode>
 __global__ void sm75_finish_kernel(const float* __restrict__ tmp0, const float* __restrict__ tmp1,
+                                   const float* __restrict__ tmp2,
                                    const float* __restrict__ sa,
                                    const float* __restrict__ weight_sum_scale,
                                    const bf* __restrict__ output_scale, float* __restrict__ gate,
@@ -47,8 +28,14 @@ __global__ void sm75_finish_kernel(const float* __restrict__ tmp0, const float* 
         compact ? std::size_t(row) : std::size_t(row / 128) * (128 + k) + (row % 128);
     const float co = __bfloat162float(output_scale[scale_index]);
     const float sw2 = co * weight_sum_scale[row];
+    const float scale0 = (sa[token] / sa[t + token]) * (co / co);
+    const float scale1 = (sa[t + token] / sa[2 * t + token]) * (co / sw2);
     const float scale2 = sa[2 * t + token] * sw2;
-    const float product = __fmul_rn(__fadd_rn(tmp0[idx], tmp1[idx]), scale2);
+    // Same five operations in the same order as the two-pass form. The rn
+    // intrinsics keep the compiler from contracting them into FMAs, so folding
+    // the intermediate round trip out is bit exact rather than merely close.
+    const float product = __fmul_rn(__fadd_rn(
+        __fmul_rn(__fadd_rn(__fmul_rn(tmp0[idx], scale0), tmp1[idx]), scale1), tmp2[idx]), scale2);
     if constexpr (Mode == 2) {
         const int half = n / 2;
         if (row < half) {
@@ -130,6 +117,10 @@ std::size_t balanced_three_workspace_bytes(int n,int k,int t){
     WorkspaceLayoutBuilder b;
     balanced_three::allocate(b,n,k,t,2,true);
 #if SHIFTER_NATIVE_HAS_SM75_CUTLASS
+    // The folded path keeps three float planes of the widest domain resident.
+    // Pass 3 writes its own plane so the elementwise fold between passes 2 and 3
+    // no longer has to copy in place to free one.
+    (void)b.alloc_bytes(std::size_t(n) * t * sizeof(float), 256);
     (void)b.alloc_bytes(std::size_t(n) * t * sizeof(float), 256);
     (void)b.alloc_bytes(std::size_t(n) * t * sizeof(float), 256);
 #endif
@@ -157,6 +148,9 @@ void balanced_three_projection(const Tensor& x,const Weight& w,Tensor& y,MemoryA
      auto s = allocate(arena, w.n, k, t, domains, op == 2);
      auto* tmp0 = static_cast<float*>(arena.alloc_bytes(std::size_t(domain_rows) * t * sizeof(float), 256).data);
      auto* tmp1 = static_cast<float*>(arena.alloc_bytes(std::size_t(domain_rows) * t * sizeof(float), 256).data);
+     // Pass 3 gets its own plane so the elementwise fold between passes 2 and 3
+     // does not have to copy in place to free one for it.
+     auto* tmp2 = static_cast<float*>(arena.alloc_bytes(std::size_t(domain_rows) * t * sizeof(float), 256).data);
      const auto* input = static_cast<const bf*>(x.data);
      const auto* pre_scales = static_cast<const bf*>(w.pre_rotation_scales);
      const auto* signs = static_cast<const bf*>(w.rotation_signs);
@@ -209,23 +203,21 @@ void balanced_three_projection(const Tensor& x,const Weight& w,Tensor& y,MemoryA
          }
          const std::size_t total_elems = std::size_t(t) * domain_rows;
          const int blocks = static_cast<int>((total_elems + 255) / 256);
-         sm75_fold01_kernel<<<blocks, 256, 0, stream>>>(
-             tmp0, tmp1, sa_dom, weight_sum_scale, scales, t, domain_rows, row_base, k, compact);
          const bool ok2 = sm75_s4_gemm_strided(
              a_dom + (k + kc) / 2, kt, aux + std::size_t(row_base) * (k / 8) / 2, k / 8,
-             tmp1, domain_rows, t, domain_rows, k / 8, stream);
+             tmp2, domain_rows, t, domain_rows, k / 8, stream);
          if (!ok2) {
              throw std::runtime_error("SM75 balanced_three CUTLASS S4 pass 2 launch failed");
          }
          if (op == 2) {
              sm75_finish_kernel<2><<<blocks, 256, 0, stream>>>(
-                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, s.result, output, t, w.n, domain_rows, row_base, k, compact);
+                 tmp0, tmp1, tmp2, sa_dom, weight_sum_scale, scales, s.result, output, t, w.n, domain_rows, row_base, k, compact);
          } else if (op == 1) {
              sm75_finish_kernel<1><<<blocks, 256, 0, stream>>>(
-                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
+                 tmp0, tmp1, tmp2, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
          } else {
              sm75_finish_kernel<0><<<blocks, 256, 0, stream>>>(
-                 tmp0, tmp1, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
+                 tmp0, tmp1, tmp2, sa_dom, weight_sum_scale, scales, nullptr, output, t, w.n, domain_rows, row_base, k, compact);
          }
      }
      check_cuda(cudaGetLastError());

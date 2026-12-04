@@ -109,8 +109,8 @@ class ShifterCudaRecipe:
         if p.get('linear_backend','native')!='native':raise ValueError('this recipe uses its declared native projection implementations')
         if p.get('vision',{}):raise ValueError('this recipe currently exposes text execution only')
         context_size=p.get('context_size','auto');context_size=8192 if context_size=='auto' else context_size
-        s=p.get('scheduling',{});batch=s.get('prefill_chunk_size',s.get('max_batch_tokens',4096))
-        if batch=='auto':batch=4096
+        s=p.get('scheduling',{});batch=s.get('prefill_chunk_size',s.get('max_batch_tokens',2048))
+        if batch=='auto':batch=2048
         if type(batch) is not int or batch<=0 or batch%128:raise ValueError('prefill chunk must be a positive multiple of 128')
         capacity=s.get('max_sequences',1)
         if type(capacity) is not int or not 1<=capacity<=8:raise ValueError('sequence capacity must be in [1,8]')

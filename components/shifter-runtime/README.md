@@ -207,7 +207,7 @@ context_size: 8192
 cuda_graphs: true
 scheduling:
   max_sequences: 1
-  prefill_chunk_size: 4096
+  prefill_chunk_size: 2048
 speculative:
   method: none
 ```
