@@ -64,7 +64,14 @@ PquantA8Workspace allocate_pquant_a8(Arena& ws,int rows,int k,int tokens,bool de
         // on portable CUDA. Resident INT8 keeps the coalesced correction path.
         const bool transpose = (k < 5120 && tokens >= 32) ||
                                (tokens >= 128 && (!staged_weights || SHIFTER_NATIVE_HAS_TMA));
-        if (protect && transpose)
+        // Experiment switch: the transposed plane changes only how the outlier
+        // correction gathers weight bytes, not the reconstructed values. Read once
+        // per process so a single run cannot observe a mid-call flip.
+        static const bool transpose_plane = [] {
+            const char* v = std::getenv("SHIFTER_A8_TRANSPOSE_PLANE");
+            return !(v && *v == '0');
+        }();
+        if (protect && transpose && transpose_plane)
             a.transposed = static_cast<signed char*>(ws.alloc_bytes(std::size_t(rows) * k, 256).data);
     }
     return a;

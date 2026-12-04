@@ -10,8 +10,12 @@ __pycache__/
 /components/shifter-launcher/src/*.egg-info/
 
 # Local SM75 build trees (never version compiled artifacts).
+/build-sm75/
 /components/shifter-runtime/build-sm75/
 /components/shifter-quant/build-sm75/
+
+# Scratch notes from agent sessions.
+/.workbuddy/
 
 # GPU run guard trip file
 /.gpu-trip
