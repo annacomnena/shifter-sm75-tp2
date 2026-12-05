@@ -20,6 +20,46 @@ __device__ __forceinline__ int value_index(int row, int col) {
     return row * Width + (col ^ ((row & 3) * 8));
 }
 
+// Turing has no TF32 tensor core, so mma_tf32_bits expands to 32 SHFL.IDX + 8 FFMA
+// per instruction (measured 30.452 ms against 3.811 ms for an identical loop, 8x).
+// The native m16n8k8 F16 MMA computes the same 16x8x8 product, and both operands
+// already sit in the required fragment: unpack_bf16x2_to_fp32_bits yields adjacent
+// K columns (A[g][2t], A[g][2t+1]) and the B loads use the even/odd inner order
+// (snapshot[k+2t], snapshot[k+2t+1]), which is exactly the F16 B fragment. So the
+// conversion is a per-lane register pack with no cross-lane shuffle. The only
+// numerical change is the f32 state rounding to f16 for the operand; the state
+// itself stays f32. Wikitext-2 PPL, 19 windows, chunk 8192: 2.1671 against 2.1683
+// on the TF32 path, i.e. within sampling noise and slightly lower.
+__host__ __forceinline__ bool gdn_use_f16_mma() {
+    static const bool on = [] {
+        const char* v = std::getenv("SHIFTER_GDN_F16_MMA");
+        return !(v && *v == '0');
+    }();
+    return on;
+}
+
+// bf16/f32 pair -> two halves, for the f16 MMA path.
+__device__ __forceinline__ unsigned f32_pair_to_f16x2(float lo, float hi) {
+    __half2 h = __floats2half2_rn(lo, hi);
+    return *reinterpret_cast<unsigned*>(&h);
+}
+
+// One m16n8k8 F16 MMA: the exact f16 counterpart of a single mma_tf32_bits
+// (which stands in for a TF32 m16n8k8 on Turing). The public mma_f16 wrapper
+// issues two k=8 steps per call, so it cannot substitute one-for-one.
+__device__ __forceinline__ void mma_f16_k8(float& c0, float& c1, float& c2, float& c3,
+                                           unsigned a0, unsigned a1, unsigned, unsigned,
+                                           unsigned b_pair) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
+                 : "r"(a0), "r"(a1), "r"(b_pair));
+#else
+    (void) b_pair;
+#endif
+}
+
 __device__ __forceinline__ void load_vector_tf32_a(const __nv_bfloat16* p, int k, int lane,
                                                    unsigned (&a)[4]) {
     unsigned low, high;
@@ -151,7 +191,7 @@ __device__ __forceinline__ void store_output(const RecurrenceOperands& args, flo
     }
 }
 
-template <int DV, int ILP>
+template <int DV, int ILP, bool F16Mma>
 __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurrence_kernel(
     RecurrenceOperands args, const QkChunk* __restrict__ qk_workspace,
     const ControlChunk* __restrict__ control_workspace) {
@@ -224,6 +264,7 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
             // pure reduction with no loop-carried dependency.
             // The merge changes the summation order, so ILP=2 is not bit-identical.
             float prediction[ILP][NPW][4]{};
+            constexpr bool f16_path = F16Mma;
 #pragma unroll
             for (int k = 0; k < kStateDim; k += 16) {
                 unsigned ka0[4], ka1[4], qa[4];
@@ -239,14 +280,36 @@ __global__ __launch_bounds__(kThreads<DV>, (DV >= 32 ? 2 : 4)) void chunk_recurr
                     const float b3 = sm.snapshot[value_index<DV>(k + 2 * t + 9, n * 8 + g)];
                     const int s0 = 0;
                     const int s1 = ILP > 1 ? 1 : 0;
-                    common::mma_tf32_bits(prediction[s0][ni][0], prediction[s0][ni][1],
-                                          prediction[s0][ni][2], prediction[s0][ni][3], ka0[0],
-                                          ka0[1], ka0[2], ka0[3], __float_as_uint(b0),
-                                          __float_as_uint(b1));
-                    common::mma_tf32_bits(prediction[s1][ni][0], prediction[s1][ni][1],
-                                          prediction[s1][ni][2], prediction[s1][ni][3], ka1[0],
-                                          ka1[1], ka1[2], ka1[3], __float_as_uint(b2),
-                                          __float_as_uint(b3));
+                    if (f16_path) {
+                        // One F16 m16n8k8 replaces one mma_tf32_bits exactly: same 16x8x8
+                        // product, same fragment coordinates. load_vector_tf32_a unpacks
+                        // one ldmatrix register into (a0,a2) and the other into (a1,a3),
+                        // so a half2 built from (a0,a2) is the adjacent-column F16 A
+                        // fragment the instruction expects.
+                        mma_f16_k8(prediction[s0][ni][0], prediction[s0][ni][1],
+                                   prediction[s0][ni][2], prediction[s0][ni][3],
+                                   f32_pair_to_f16x2(__uint_as_float(ka0[0]),
+                                                     __uint_as_float(ka0[2])),
+                                   f32_pair_to_f16x2(__uint_as_float(ka0[1]),
+                                                     __uint_as_float(ka0[3])),
+                                   0u, 0u, f32_pair_to_f16x2(b0, b1));
+                        mma_f16_k8(prediction[s1][ni][0], prediction[s1][ni][1],
+                                   prediction[s1][ni][2], prediction[s1][ni][3],
+                                   f32_pair_to_f16x2(__uint_as_float(ka1[0]),
+                                                     __uint_as_float(ka1[2])),
+                                   f32_pair_to_f16x2(__uint_as_float(ka1[1]),
+                                                     __uint_as_float(ka1[3])),
+                                   0u, 0u, f32_pair_to_f16x2(b2, b3));
+                    } else {
+                        common::mma_tf32_bits(prediction[s0][ni][0], prediction[s0][ni][1],
+                                              prediction[s0][ni][2], prediction[s0][ni][3], ka0[0],
+                                              ka0[1], ka0[2], ka0[3], __float_as_uint(b0),
+                                              __float_as_uint(b1));
+                        common::mma_tf32_bits(prediction[s1][ni][0], prediction[s1][ni][1],
+                                              prediction[s1][ni][2], prediction[s1][ni][3], ka1[0],
+                                              ka1[1], ka1[2], ka1[3], __float_as_uint(b2),
+                                              __float_as_uint(b3));
+                    }
                     common::mma_bf16(history[ni][0], history[ni][1], history[ni][2], history[ni][3],
                                      qa[0], qa[1], qa[2], qa[3], common::pack_bf16x2(b0, b1),
                                      common::pack_bf16x2(b2, b3));
@@ -387,10 +450,17 @@ template <int DV, int ILP>
 void launch(const RecurrenceOperands& args, const QkChunk* qk, const ControlChunk* control,
             cudaStream_t stream) {
     constexpr int shared_bytes = sizeof(RecurrenceShared<DV>);
-    (void)common::prepare_shared<shared_bytes, chunk_recurrence_kernel<DV, ILP>, true>();
-    chunk_recurrence_kernel<DV, ILP>
-        <<<args.value_heads*(kStateDim / DV), kThreads<DV>, shared_bytes, stream>>>(args, qk,
-                                                                                     control);
+    if (gdn_use_f16_mma()) {
+        (void)common::prepare_shared<shared_bytes, chunk_recurrence_kernel<DV, ILP, true>, true>();
+        chunk_recurrence_kernel<DV, ILP, true>
+            <<<args.value_heads*(kStateDim / DV), kThreads<DV>, shared_bytes, stream>>>(args, qk,
+                                                                                        control);
+    } else {
+        (void)common::prepare_shared<shared_bytes, chunk_recurrence_kernel<DV, ILP, false>, true>();
+        chunk_recurrence_kernel<DV, ILP, false>
+            <<<args.value_heads*(kStateDim / DV), kThreads<DV>, shared_bytes, stream>>>(args, qk,
+                                                                                        control);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

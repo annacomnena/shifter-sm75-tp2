@@ -27,8 +27,26 @@ __device__ __forceinline__ float int8_vector_softmax_rescale(float previous, flo
 }
 
 
+// f16-accumulate PV step. Issued as the same two m16n8k8 instructions that
+// common::mma_f16 emits on Turing, so the k=16 contraction is identical; only
+// the accumulator type differs (two 32-bit halves instead of four floats).
+__device__ __forceinline__ void mma_f16_acc_k16(unsigned& d0, unsigned& d1, unsigned a0,
+                                                unsigned a1, unsigned a2, unsigned a3,
+                                                unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16 "
+                 "{%0,%1}, {%2,%3}, {%4}, {%0,%1};\n"
+                 : "+r"(d0), "+r"(d1) : "r"(a0), "r"(a1), "r"(b0));
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16 "
+                 "{%0,%1}, {%2,%3}, {%4}, {%0,%1};\n"
+                 : "+r"(d0), "+r"(d1) : "r"(a2), "r"(a3), "r"(b1));
+#else
+    (void) a0; (void) a1; (void) a2; (void) a3; (void) b0; (void) b1;
+#endif
+}
+
 template <class Geometry, class Schedule, class Metadata, bool Split = false,
-          class Partition = CausalKvPartition>
+          class Partition = CausalKvPartition, int CommitSpan = 1>
 __global__ __maxnreg__(Schedule::kMaxRegisters) void int8_vector_warp_mma_kernel(
     const __nv_bfloat16* __restrict__ q, const std::int8_t* __restrict__ cache_k,
     const std::int8_t* __restrict__ cache_v, const __half* __restrict__ cache_k_scale,
@@ -170,7 +188,55 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void int8_vector_warp_mma_kernel
     common::cp_wait<0>();
     __syncthreads();
 
-    float acc[PVNtPerWarp][4]{};
+    // Experiment switch: tiled-precision PV accumulation.
+    //
+    // Turing's f16.acc MMA runs at twice the rate of the f32.acc form on GeForce
+    // parts (measured 91.05 vs 45.15 TFLOPS over an identical loop), and PV sits
+    // on the slow one while QK already uses int8. Keeping an f16 pair per n-tile
+    // across kSpan key tiles and folding it into the f32 accumulator only every
+    // kSpan tiles captures nearly all of that: measured on production shapes,
+    // span1=1.219x, span4=1.724x, span8=1.818x, whole-block=1.936x. The batch
+    // width barely matters (bat4 == bat32 within 0.7%), so the small batch is
+    // used and only ~19 additional registers are needed (ptxas 207 of 255).
+    //
+    // End to end this does NOT pay: the attention kernel itself went 3810.0 ->
+    // 3751.4 ms (-1.5%), which is -0.4% of the 32K prefill and inside the
+    // run-to-run spread (three paired runs gave +0.4%, -0.4%, +0.2% for span 4,
+    // i.e. the sign flips). PV MMA is a much smaller share of the attention
+    // kernel than its MAC ratio against QK suggests -- the V dequantise, ldmatrix,
+    // cp_wait/syncthreads, online softmax and the H256 tail all sit outside it.
+    // The switch stays for the record; span 1 is the production path.
+    //
+    // The f32 accumulator stays f32, as do the softmax rescale, the normalisation
+    // and the H256 inverse transform: only the intra-tile sum is f16. That is the
+    // difference between span4 (RMS relative error 7.1e-3) and running the f16
+    // accumulator across the whole context (RMS 1.0e0 -- it is destroyed, because
+    // the running maximum changes under it and the H256 (a+b, a-b) pair cancels
+    // to zero in f16).
+    //
+    // A commit is forced whenever the running maximum moves, before the rescale
+    // touches acc: values still sitting in the f16 tile belong to the previous
+    // softmax scale and must not be mixed with rescaled ones.
+    constexpr int kCommitSpan = CommitSpan;
+    float acc[PVNtPerWarp][4]{};                      // f32 landing zone
+    unsigned pv_lo[PVNtPerWarp][2]{};                 // f16 intra-tile accumulators
+    int pv_pending = 0;
+    const auto pv_commit = [&] {
+#pragma unroll
+        for (int n = 0; n < PVNtPerWarp; ++n) {
+            const __half2 h0 = *reinterpret_cast<const __half2*>(&pv_lo[n][0]);
+            const __half2 h1 = *reinterpret_cast<const __half2*>(&pv_lo[n][1]);
+            const float2 f0 = __half22float2(h0);
+            const float2 f1 = __half22float2(h1);
+            acc[n][0]     = __fadd_rn(acc[n][0], f0.x);
+            acc[n][1]     = __fadd_rn(acc[n][1], f0.y);
+            acc[n][2]     = __fadd_rn(acc[n][2], f1.x);
+            acc[n][3]     = __fadd_rn(acc[n][3], f1.y);
+            pv_lo[n][0] = 0u;
+            pv_lo[n][1] = 0u;
+        }
+        pv_pending = 0;
+    };
     float m0 = -CUDART_INF_F, m1 = -CUDART_INF_F;
     float l0 = 0.0F, l1 = 0.0F;
     const float scale_l2      = scale * common::kLog2E;
@@ -345,7 +411,11 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void int8_vector_warp_mma_kernel
         // Multiplication by one leaves every finite accumulator unchanged.
         // A warp-uniform decision avoids revisiting all 128 accumulator
         // registers when no row's running maximum changes.
-        if (__any_sync(FullMask, alpha0 != 1.0f || alpha1 != 1.0f)) {
+        const bool moving = __any_sync(FullMask, alpha0 != 1.0f || alpha1 != 1.0f);
+        // Values still in the f16 tile were produced at the previous softmax scale.
+        // Fold them into acc first, so the rescale below sees a single scale.
+        if (moving || pv_pending == kCommitSpan) pv_commit();
+        if (moving) {
 #pragma unroll
             for (int n = 0; n < PVNtPerWarp; ++n) {
                 acc[n][0] *= alpha0;
@@ -383,13 +453,22 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void int8_vector_warp_mma_kernel
                     common::swizzle_xor_address(
                         v_lane_base + static_cast<unsigned>(k2 * (16 * D * 2)), ckv, v_as, v_r));
             }
-            common::mma_f16(acc[n2][0], acc[n2][1], acc[n2][2], acc[n2][3], p_frag[k][0],
-                            p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][0], vf[cur][1]);
-            common::mma_f16(acc[n2 + 1][0], acc[n2 + 1][1], acc[n2 + 1][2], acc[n2 + 1][3],
-                            p_frag[k][0], p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][2],
-                            vf[cur][3]);
+            if constexpr (kCommitSpan > 1) {
+                // Same k=16 step (two k=8 MMAs), f16 accumulate into the tile pair.
+                mma_f16_acc_k16(pv_lo[n2][0], pv_lo[n2][1], p_frag[k][0], p_frag[k][1],
+                                p_frag[k][2], p_frag[k][3], vf[cur][0], vf[cur][1]);
+                mma_f16_acc_k16(pv_lo[n2 + 1][0], pv_lo[n2 + 1][1], p_frag[k][0], p_frag[k][1],
+                                p_frag[k][2], p_frag[k][3], vf[cur][2], vf[cur][3]);
+            } else {
+                common::mma_f16(acc[n2][0], acc[n2][1], acc[n2][2], acc[n2][3], p_frag[k][0],
+                                p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][0], vf[cur][1]);
+                common::mma_f16(acc[n2 + 1][0], acc[n2 + 1][1], acc[n2 + 1][2], acc[n2 + 1][3],
+                                p_frag[k][0], p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][2],
+                                vf[cur][3]);
+            }
         }
 
+        if constexpr (kCommitSpan > 1) ++pv_pending;
         if (kb + 1 < key_blocks) common::cp_wait<0>();
         __syncthreads();
     };
@@ -397,7 +476,11 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void int8_vector_warp_mma_kernel
         q0 + Br <= tokens ? min(key_blocks, max(0, (base_pos + q0 + 1) / Bc - first_owned_tile))
                           : 0;
     for (int kb = 0; kb < full_blocks; ++kb) step.template operator()<true>(kb);
+    // The tail uses different masking; commit before switching so no partial
+    // f16 sum crosses that boundary.
+    if constexpr (kCommitSpan > 1) pv_commit();
     for (int kb = full_blocks; kb < key_blocks; ++kb) step.template operator()<false>(kb);
+    if constexpr (kCommitSpan > 1) pv_commit();
     l0             = common::warp_sum<4>(l0, FullMask);
     l1             = common::warp_sum<4>(l1, FullMask);
     const int row0 = warp_row0 + gid;

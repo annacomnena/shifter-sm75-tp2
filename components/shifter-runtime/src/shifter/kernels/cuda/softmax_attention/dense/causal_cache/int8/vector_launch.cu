@@ -120,24 +120,52 @@ void vector_tiled(const CausalAttentionOperands& p, Int8KvReadView cache, cudaSt
     validate_quantized_causal_operands<G>(p, cache);
     if (p.batch != 1) throw std::invalid_argument("vector tiled attention requires one query sequence");
     const auto invoke = [&]<class Metadata>(Metadata metadata) {
-        constexpr auto kernel = [] {
-            if constexpr (S::kWarpOwned) return int8_vector_warp_mma_kernel<G, S, Metadata, Split, Int8VectorKvPartition>;
-            else return int8_vector_tiled_mma_kernel<G, S, Metadata>;
+        // Experiment switch: how many key tiles share one f16 PV accumulator
+        // before it is folded into the f32 landing zone. Unset (1) keeps the
+        // production f32 accumulate path unchanged. Only 1/2/4/8 are instantiated,
+        // which is the range the cost probe covered.
+        const int span = [] {
+            const char* v = std::getenv("SHIFTER_PV_F16_SPAN");
+            if (!v) return 1;
+            const int n = std::atoi(v);
+            return n > 0 ? n : 1;
         }();
-        const int shared = common::prepare_shared<S::kSharedBytes, kernel, true>();
         // Group neighbouring query heads first for the warp-owned implementation;
         // grouped-query heads then reuse the same KV rows close together.
         const dim3 grid(S::kWarpOwned ? G::QHeads : common::div_up(p.width, S::kQueryRows),
                         S::kWarpOwned ? common::div_up(p.width, S::kQueryRows) : G::QHeads,
                         Split ? partition.capacity : 1);
-        if constexpr (S::kWarpOwned)
-            kernel<<<grid,S::kThreads,shared,stream>>>(p.q,cache.keys,cache.values,
-                cache.key_scales,cache.value_scales,metadata,p.positions,p.scale,p.out,p.width,
-                partition,partial);
-        else
-            kernel<<<grid,S::kThreads,shared,stream>>>(p.q,cache.keys,cache.values,
-                cache.key_scales,cache.value_scales,metadata,p.positions,p.scale,p.out,p.width);
-        CUDA_CHECK(cudaGetLastError());
+        // CommitSpan is a template parameter because the accumulator type and the
+        // loop structure are compile-time; dispatch over the measured set only.
+        const auto launch = [&]<int Span>() {
+            if constexpr (S::kWarpOwned) {
+                using Kernel = decltype(&int8_vector_warp_mma_kernel<G, S, Metadata, Split,
+                                                                   Int8VectorKvPartition, Span>);
+                const int shared = common::prepare_shared<S::kSharedBytes,
+                    int8_vector_warp_mma_kernel<G, S, Metadata, Split, Int8VectorKvPartition, Span>, true>();
+                int8_vector_warp_mma_kernel<G, S, Metadata, Split, Int8VectorKvPartition, Span>
+                    <<<grid,S::kThreads,shared,stream>>>(p.q,cache.keys,cache.values,
+                        cache.key_scales,cache.value_scales,metadata,p.positions,p.scale,p.out,
+                        p.width,partition,partial);
+                (void) sizeof(Kernel);
+            } else {
+                const int shared = common::prepare_shared<S::kSharedBytes,
+                    int8_vector_tiled_mma_kernel<G, S, Metadata>, true>();
+                int8_vector_tiled_mma_kernel<G, S, Metadata>
+                    <<<grid,S::kThreads,shared,stream>>>(p.q,cache.keys,cache.values,
+                        cache.key_scales,cache.value_scales,metadata,p.positions,p.scale,p.out,
+                        p.width);
+            }
+            CUDA_CHECK(cudaGetLastError());
+        };
+        if constexpr (S::kWarpOwned) {
+            if (span >= 8) launch.template operator()<8>();
+            else if (span >= 4) launch.template operator()<4>();
+            else if (span >= 2) launch.template operator()<2>();
+            else launch.template operator()<1>();
+        } else {
+            launch.template operator()<1>();
+        }
     };
     if (!cache.table_rows) invoke(kv::DirectMetadata{cache.tables});
     else if (cache.valid_columns) invoke(kv::BatchMetadata<true>{cache.tables,
