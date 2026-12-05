@@ -4,6 +4,7 @@
 #include "shifter/native/include/shifter_native/ops/softmax_attention.h"
 #include "shifter/kernels/cuda/softmax_attention/kernels/causal/partition.h"
 #include "shifter/kernels/cuda/softmax_attention/kernels/causal/int8/vector_partition.h"
+#include <cstdlib>
 
 namespace shifter_native::ops::detail {
 
@@ -20,6 +21,19 @@ namespace shifter_native::ops::detail {
 
 
 [[nodiscard]] inline bool int8_vector_uses_warp(int width, int heads, int sms) {
+    // Experiment switch: the warp-owned kernel keeps the whole output row in MMA
+    // fragments but runs only kWarps=QueryTile/16 warps per CTA, so shared memory
+    // (48 KiB) limits it to 1 CTA/SM and 12.5% warp occupancy. The tiled kernel
+    // puts kRowTiles*Consumers warps on the same KV tile in one CTA and reaches
+    // 50%. The heuristic below only asks whether the grid fills the SMs, which
+    // says nothing about occupancy, so let the schedule be forced for A/B.
+    // Read once per process so a run cannot observe a mid-call flip.
+    static const int force = [] {
+        const char* v = std::getenv("SHIFTER_INT8_KV_SCHEDULE");
+        if (!v) return -1;
+        return *v == 'w' ? 1 : *v == 't' ? 0 : -1;
+    }();
+    if (force >= 0) return force == 1;
     return ((std::int64_t(width)+63)/64)*heads >= sms;
 }
 Int8VectorKvPartition select_int8_vector_tiled_partition(int heads, int width,
