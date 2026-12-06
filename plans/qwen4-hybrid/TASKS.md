@@ -26,7 +26,7 @@
 | EMB-01 | Token Embedding GPU baseline + CPU Gather | Q4-01, WP-01 | TODO | |
 | EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | TODO | |
 | PLE-01 | 官方 N-gram hash 与行布局 reference | Q4-00 | **PASS**（23/23 差分通过，抓 2 个静默 bug） | `REPORTS/PLE-01.md` |
-| PLE-02 | CPU 一份表、RAM/mmap + 同步 Gather | PLE-01, WP-01 | TODO | |
+| PLE-02 | CPU 一份表、RAM/mmap + 同步 Gather | PLE-01, WP-01 | **PASS**（26 项；row 与 golden 逐位同；每 position 恒定跨 11 文件；分散 125µs） | `REPORTS/PLE-02.md` |
 | PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | TODO | |
 | Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | TODO | |
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | TODO | |
