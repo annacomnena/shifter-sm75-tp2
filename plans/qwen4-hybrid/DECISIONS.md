@@ -513,62 +513,68 @@ routed 全量 FP8 = 30.01 GiB → 128/256 = 15.00 GiB/卡
 
 ---
 
-## D-020 QSA 的 KV cache 被封顶在 ~2051 token/层（推翻了先前的容量假设）
+## D-020 【已撤回并更正】QSA 的 KV cache **不**被封顶，32K = 660 MiB
 
-来源：**[核实源码]** `modeling_qwen4_moe.py:1182` `select_compression_indices` + `:1399` `Qwen4MoeTextAttention`
+来源：**[核实源码]** `modeling_qwen4_moe.py:1399` `Qwen4MoeTextAttention`、`masking_utils.py:1554` `build_selection_mask`
 
-### 机制
+### 我犯的错误（必须记录，作为反面教材）
+
+先前本节写"QSA 的 KV cache 被封顶在 ~2051 token/层，32K 只需 50 MiB"，**这是错的，错 16 倍。**
+
+错误来源：把 `indexer_budget=2048` 理解为 **cache 长度**。
+实际它是 **attention 的可见集合**。
 
 ```python
-# 索引器：每 4 个 token 压缩成 1 个 block，打分后选 top-k
-group_budget = token_budget // group_size        # 2048 // 4 = 512 组
-groups = select_topk_indices(scores, group_budget)
-indices = (groups[...,None]*4 + arange(4)).flatten(-2)   # 展开回 token，≤2048
-# include_tail=True：再追加未完成的最后一组（≤3 token）
+# 1448 行 —— 无条件存全部历史
+key_states, value_states = cache.update(key_states, value_states, self.layer_idx, kwargs=kwargs)
+
+# 1466 行 —— kv_length 是完整上下文长度，不是 2048
+attention_mask = build_attention_mask_from_topk(
+    self.config, topk_indices=topk_indices,
+    query_states=query_states,
+    kv_length=key_states.shape[-2],          # ← 完整 ctx
+)
+
+# masking_utils.py:1564 —— mask 形状是 kv_length
+selected_counts = torch.zeros(*topk_indices.shape[:-1], kv_length, dtype=torch.int32, ...)
 ```
 
-主 attention 只对选中的 token 做：
-```python
-attention_mask = build_attention_mask_from_topk(config, topk_indices, query_states, kv_length)
+**`cache.update()` 累积全部 token；`budget` 只决定"这个 query 能看哪些"，不决定"存多少"。**
+
+### 正确的容量公式
+
+```
+主 KV = 10 层(QSA) × ctx × 2 KV head × 256 dim × (K+V) × 2 B(bf16)
+      = ctx × 20480 B   → 平均每 token 20 KiB
+
+索引器压缩 KV = 10 层 × (ctx/4) × 128 dim × 1 KV head × 2 B
+      = ctx × 640 B     → 每 token 0.625 KiB
 ```
 
-### 容量结论（对比先前假设）
+| 上下文 | 主 KV | 索引器 | 单序列合计 | **2 slots** |
+|---|---|---|---|---|
+| **32K** | **640.0 MiB** | 20.0 MiB | **660.0 MiB** | **1320.0 MiB (1.29 GiB)** |
+| 128K | 2560.0 MiB | 80.0 MiB | 2640.0 MiB | 5160.0 MiB |
+| 1M | 20480.0 MiB | 640.0 MiB | **21120.0 MiB (20.6 GiB)** | 41280.0 MiB |
 
-| 项 | 先前假设 | 源码实际 |
-|---|---|---|
-| 32K 上下文 KV | ~1 GiB（16 层 × 32K × int8） | **≈ 50 MiB** |
-| 主 KV 增长 | 随 ctx 线性 | **受 budget 2048 封顶，完全不增长** |
-| 仅有增长项 | — | 索引器压缩 KV：`32 B/token/层` |
-| 1M 上下文 KV | 无法估算 | **≈ 90 MiB** |
+**每 token 20 KiB（bf16 KV）或 10 KiB（int8 KV）。**
+**int8 KV 在此仍然有效：640 → 320 MiB，2 slots 1320 → 660 MiB。**
 
-10 层 QSA × 2051 token × 2 KV head × 256 dim × (K+V) × 2 B ≈ **40.1 MiB**
-索引器压缩 KV：10 层 × ctx × 128 dim × 1 head × 2 B ÷ 4 = ctx×32 B
-  → 32K: 10.0 MiB；128K: 40.0 MiB；1M: 80.0 MiB
+### 断言的自我验算
 
-**先前的 1 GiB 估算高估约 20 倍。**
+```
+10 × 32768 × 2 × 256 × 2 × 2 = 10 × 32768 × 2048 = 671,088,640 B = 640.0 MiB  ✅
+2 slots = 1,342,177,280 B = 1280.0 MiB (主 KV) + 40 MiB (索引器) = 1320 MiB  ✅
+```
 
-### 影响：W4/W5 从"必需"降为"选择"
+### 连带回滚
 
-官方 FP8 EP2 每卡 17.61 GiB，剩余 4.39 GiB。
-既然 KV 只需 50 MiB（32K）到 90 MiB（1M），**4.39 GiB 极其宽裕**。
-
-**重新定位：**
-- **BF16 仍然物理不可能**（32.62 GiB vs 22 GiB）
-- **官方 FP8 可以跑通，且有余量**
-- **W4/W5 是为了"更大 batch / 更多 slot / 更快 dequant 摊销"，而不是为了塞进显存**
-
-### 新增的性能代价（必须计入 PERF 预算）
-
-索引器打分矩阵是 `4 heads × T × (ctx/4)`：
-- ctx=32K → G=8192，矩阵 `4×T×8192`
-- ctx=128K → G=32768，矩阵 `4×T×32768`
-
-**在短上下文（<8K）索引器是纯开销，没有任何稀疏收益。**
-这是 QSA 的真实成本结构：用 `O(T·L/4)` 的打分换 `O(T·2051)` 的 attention。
-
-`include_tail=True` 时最多选 2048+3 = **2051** 个 token。
-
----
+- **W4/W5 仍然是必需的**，不是"性能选择"。官方 FP8 每卡余 4.39 GiB，
+  32K×2slot 吃 1.29 GiB（bf16）或 0.65 GiB（int8），加 workspace 后余量已很薄。
+- **MEM-01/02 的优先级不能放松**，恢复原规划。
+- 仅 D-020 的"512 组 / 2051 token"部分仍然有效：
+  它描述的是 **attention 可见集合** 与 **索引器打分矩阵形状**（`4 × T × ctx/4`），
+  **这部分是对的**，是性能分析（而非容量分析）的正确输入。
 
 ## D-021 Hyper-Connections 的真实语义（修正先前的"四路独立残差流"）
 

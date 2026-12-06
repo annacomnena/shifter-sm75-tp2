@@ -225,35 +225,49 @@ tail = complete_groups*4 + arange(3)
 **关键**：`budget` 计的是 **token**（=2048），不是 block。
 展开后最多 **2048 + 3 = 2051** 个 token。
 
-### 3.4 ★ 这彻底改变了 KV 容量结论
+### 3.4 ★ KV 容量：**不封顶**，32K = 660 MiB（先前此节结论错误，已更正）
+
+**我先前的错误**：把 `indexer_budget=2048` 当成 cache 长度，得出"32K 只需 50 MiB，少 20 倍"。
+**实际 `budget` 是 attention 的可见集合，cache 存全部 ctx。**
+
+决定性证据（`modeling_qwen4_moe.py:1448,1466` + `masking_utils.py:1564`）：
 
 ```python
-attention_mask = build_attention_mask_from_topk(config, topk_indices, query_states, kv_length)
-attention_interface(..., attention_mask, indices=topk_indices, ...)
+# 1448 —— 无条件累积全部历史
+key_states, value_states = cache.update(key_states, value_states, self.layer_idx, kwargs=kwargs)
+
+# 1466 —— kv_length 是完整上下文
+attention_mask = build_attention_mask_from_topk(..., kv_length=key_states.shape[-2])
+
+# masking_utils:1564 —— mask 形状就是 kv_length
+selected_counts = torch.zeros(*topk_indices.shape[:-1], kv_length, ...)
 ```
 
-**QSA 只对选中的 ~2051 个 token 做 attention。**
+所以 `topk_indices` 最多 2051 个 token 是**"这个 query 能看哪些"**，不是**"存多少"**。
 
-| 项 | 需求 |
-|---|---|
-| 10 层 QSA × 2051 token × 2 KV head × 256 dim × (K+V) × 2 B | **≈ 40.1 MiB** |
-| 索引器压缩 KV：10 层 × ctx × 128 dim × 1 head × 2 B ÷ 4 | ctx=32K → **10.0 MiB**；ctx=128K → **40.0 MiB** |
-| **KV cache 合计（32K）** | **≈ 50 MiB** |
-| **KV cache 合计（1M）** | **≈ 90 MiB**（主 KV 仍 40 MiB，索引器 80 MiB） |
+### 正确公式
 
-**对比：先前假设 32K × 16 层 × 2 head × D256 int8 ≈ 1 GiB。**
+```
+主 KV      = 10 层 × ctx × 2 KV head × 256 dim × (K+V) × 2 B = ctx × 20480 B
+索引器 KV  = 10 层 × (ctx/4) × 128 dim × 1 KV head × 2 B     = ctx × 640 B
+```
 
-**真实需求少了约 20 倍。** 而且**主 KV 完全不随上下文增长**（受 budget 2048 封顶），只有索引器压缩 KV 线性增长（32 B/token/层）。
+| 上下文 | 主 KV | 索引器 | 单序列 | 2 slots |
+|---|---|---|---|---|
+| **32K** | **640.0 MiB** | 20.0 MiB | **660.0 MiB** | **1320.0 MiB (1.29 GiB)** |
+| 128K | 2560.0 MiB | 80.0 MiB | 2640.0 MiB | 5160.0 MiB |
+| 1M | 20480.0 MiB | 640.0 MiB | **21120.0 MiB (20.6 GiB)** | 41280.0 MiB |
 
-**这对 D-019 容量表的重大影响**：
-官方 FP8 方案剩余的 **4.39 GiB** 不仅够，而且**极其宽裕**。
-32K 上下文下 KV 只需 50 MiB，即使 1M 上下文也只需 90 MiB。
+**每 token 20 KiB（bf16）/ 10 KiB（int8）。**
+1M 上下文需 20.6 GiB —— 这解释了官方为何在 H100/B300 上用 `--kv-cache-dtype nvfp4`。
 
-**但代价**：每次 attention 要跑**索引器**（4 head × T × G 的打分矩阵，G=ctx/4）。
-ctx=32K 时 G=8192，打分矩阵是 4×T×8192 —— **这个 O(T·ctx/4) 的分数计算本身可能比被稀疏化的 attention 更贵**。
-这是 QSA 的真实成本结构：**用 O(T·L/4) 的索引器打分，换 O(T·2051) 的 attention**。在短上下文（<8K）时索引器是纯开销。
+**int8 KV 仍然必要**：32K 2 slots 从 1320 → 660 MiB。
 
----
+### 仍然有效的部分（性能分析，非容量）
+
+`budget // group_size = 512` 组、展开 ≤2051 token ——
+这是**索引器打分矩阵**的形状：`4 heads × T × (ctx/4)`。ctx=32K → `4×T×8192`。
+短上下文（<8K）时索引器是纯开销。**这部分结论不变。**
 
 ## 4. MoE —— 与计划一致，但有权重布局差异
 
@@ -357,7 +371,7 @@ _find_nth_prime_after(9_999_999, global_head_idx+1)
 | **R-1** | `heads_per_ngram=8` 与 16 head 矛盾 | **`(ngram_size-1)*heads_per_ngram` = 2×8 = 16**，矛盾消除 | 已解决 |
 | **R-2** | HC 是"4 条独立残差流" | **残差是单一 8192 张量，4 是分组数**；每层 2 次 HC，各 2 GEMM | 中 |
 | **R-3** | HC "每层 4 次小 GEMM，共 160 次" | 仍是每层 4 次 GEMM（2 HC × 2），共 160 次 | ✅ 保持 |
-| **R-4** | QSA KV ≈ 32K × 16 层 ≈ 1 GiB 量级 | **受 budget 2048 封顶，32K 仅 ≈50 MiB，少 20 倍** | **重大** |
+| **R-4** | QSA KV ≈ 32K × 16 层 ≈ 1 GiB 量级 | **先前误报"封顶 50 MiB"已撤回；正确是 32K 单序列 660 MiB / 2 slots 1320 MiB** | 已更正 |
 | **R-5** | PLE 输出 2048 维 | **输出 8192 维（注入 HC 的 4 路拼接）** | 中 |
 | **R-6** | `ple_layer_ids: [2]` 索引基准 | **1-indexed**（源码 `ple_layer_ids.index(layer_idx+1)`）→ 第 3 层 | 已解决 |
 | **R-7** | MoE gate/up 是分开的 | 参考实现用合并的 `gate_up_proj`，**转换需 concat `[gate; up]`** | 小 |
@@ -368,10 +382,10 @@ _find_nth_prime_after(9_999_999, global_head_idx+1)
 **`heads_per_ngram` 矛盾彻底解决**：`(ngram_size - 1) * heads_per_ngram` = 2 × 8 = 16，
 对应 **bigram（2-gram）和 trigram（3-gram）各 8 个 head**。
 
-**最重要的新事实**：QSA 的 KV cache 被 `indexer_budget` 封顶在 **~2051 token/层**，
-**32K 上下文只需约 50 MiB，1M 也只需 90 MiB**。
-先前按 16 层 × ctx × int8 估算的 ~1 GiB 高估了 20 倍。
-这使官方 FP8 方案的 4.39 GiB 余量极其宽裕，**W4/W5 不再是容量上的硬性必需，而是成本上的选择**。
+**先前"KV 被封顶在 50 MiB"的结论是错的，已撤回。**
+`indexer_budget` 是 attention 可见集合，cache 仍存全部上下文。
+**32K 单序列 660 MiB，2 slots 1320 MiB（bf16）或 660 MiB（int8）。**
+**W4/W5 仍然是容量上的硬性必需。** 官方 FP8 余 4.39 GiB，扣掉 KV + workspace 后余量已薄。
 
 **但引入新的性能问题**：索引器打分矩阵是 `4 × T × (ctx/4)`，ctx=32K 时是 `4×T×8192`。
 在短上下文时这是纯开销；在长上下文时它替代了 `T×ctx` 的 attention。**这个 O(T·L/4) 项必须计入 PERF 预算。**
