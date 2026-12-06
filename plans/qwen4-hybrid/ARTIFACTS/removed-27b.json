@@ -1,0 +1,15 @@
+{
+  "generated": "2026-12-06T10:48:23+0800",
+  "artifacts": [
+    {
+      "path": "models/Qwen3.8-27B-SHI4.gguf",
+      "bytes": 23542836128,
+      "sha256": "43cb82574a7fa3eb864998d257d92991a42abafc125e5c06459a78f78f6cf409"
+    },
+    {
+      "path": "models/Qwen3.8-27B-SQ8.gguf",
+      "bytes": 29975094656,
+      "sha256": "7fe4a488e86ab9d4b81627d77b7dceeea45914beef3d78a5e1be05121d640d1a"
+    }
+  ]
+}

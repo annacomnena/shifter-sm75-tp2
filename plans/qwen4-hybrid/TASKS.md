@@ -8,7 +8,7 @@
 
 | ID | 工作项 | 依赖 | 状态 | commit / 报告 |
 |---|---|---|---|---|
-| Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **IN_PROGRESS**（规格已锁定，阻塞于 config.json 原文） | `REPORTS/Q4-00.md` |
+| Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（真实 config.json 已逐字段锁定） | `REPORTS/Q4-00.md` |
 | BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
 | WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | TODO | |
 | MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |

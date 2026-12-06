@@ -197,4 +197,176 @@ Y[m,n] = a_m * s_n * I32[m,n] + bias（若有）
 | Vision encoder 规格 | 本项目先不做多模态，可延后 |
 | MTP 张量清单与 alias 关系 | MTP-01 |
 
-**Hyper-Connections 存疑**：计划 §8.2 假设"四路残差流，低秩 256"。在本次搜索的多篇 Qwen4 解读（Qiita 逐 config.json 分析、dev.to 参数分解、HF blog）中**均未提及 Hyper-Connections**。这与 Qwen3-Next 系列的架构描述不符。**必须在 Q4-00 用真实 config.json 确认该项是否存在**，否则 §8.2 的工作量估算是虚的。
+**Hyper-Connections 已由官方规格确认存在**（见 D-010）。此前基于第三方解读的质疑已撤回。
+
+---
+
+## D-010 官方完整架构规格（ModelScope 模型卡，2026-12-04）
+
+来源：**[官方文档]** `modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8` 模型卡（官方发布，13,807 下载，60.20 GB）
+
+这一步**补齐了计划 §1.2 所有"从配置推导"的空缺**，并**证实了 §8.2 的 Hyper-Connections 假设**。
+
+### 层布局
+
+```
+10 × ( 3 × (Gated DeltaNet → MoE) → 1 × (Qwen Sparse Attention → MoE) )
+```
+
+40 层 = 30 GDN + 10 QSA。与 D-002 一致。
+
+### Gated DeltaNet
+
+| 项 | 值 |
+|---|---|
+| 线性注意力头数 | **V = 32, QK = 16** |
+| 头维度 | **128** |
+
+**注意：GDN 的 V heads (32) 与 QK heads (16) 不相等。** 这与 27B 的 Qwen3.5 结构可能不同，TP 分片需按 32/16 分别处理。
+计划 §1.2 只写了 "GDN / QSA 层数 30 / 10"，没有 head 数 —— 现已补齐。
+
+### Qwen Sparse Attention (QSA)
+
+| 项 | 值 |
+|---|---|
+| 注意力头数 | **Q = 16, KV = 2** |
+| 头维度 | **256** |
+| RoPE 维度 | **64** |
+| 索引器结构 | **MQA：4 Query heads + 1 shared Key head** |
+| 索引器头维度 | **128** |
+| 预算 | **512 blocks 或 2048 tokens** |
+
+**修正 D-003**：QSA 主注意力是 Q16/KV2（8:1 GQA），而索引器是 4:1 MQA。两者是不同的分组比，不要混淆。
+计划 §1.2 的 "Query / KV Heads 16 / 2" 指的是**主注意力**，正确。
+
+### MoE
+
+| 项 | 值 |
+|---|---|
+| 专家总数 | 256 |
+| 激活 | 8 routed + 1 shared |
+| 专家中间层维度 | 512 |
+
+与计划一致。
+
+### ★ 门控残差（Gated Residual = Hyper-Connections）
+
+| 项 | 值 |
+|---|---|
+| **分支数** | **4** |
+| **瓶颈秩** | **256** |
+
+**计划 §8.2 的假设"四路残差流，低秩 256"完全正确。**
+我上一轮基于 5 篇第三方解读未提及而提出的质疑**已撤回**：第三方解读确实遗漏了这项，官方规格有。
+
+### LM 输出与 MTP
+
+| 项 | 值 |
+|---|---|
+| LM 输出 | 248,320（填充后） |
+| MTP | **1 层，多步训练** |
+
+### 上下文
+
+1,048,576 原生。
+
+### 权重与张量类型
+
+ModelScope 文件信息标注：**张量类型 F32 · BF16 · I64 · F8_E4M3**。
+即 **FP8 checkpoint 是 E4M3，但内含 BF16 和 F32 张量** —— 不是纯 FP8。
+占 60.20 GB（官方页面标注）。
+
+### 对计划 §7.1 容量预算的影响
+
+按官方 head 数重算：
+
+| 模块 | 参数 | 说明 |
+|---|---|---|
+| Routed experts | 32.21B | 已核实 |
+| N-gram PLE | 20.48B | 已核实，仅第 2 层 |
+| token_emb + lm_head | 1.02B | untied |
+| shared expert | 0.13B | |
+| **GDN (30 层)** | 需按 V32/QK16/D128 计算 | 计划未算 |
+| **QSA (10 层)** | 需按 Q16/KV2/D256 计算 | 计划未算 |
+| **门控残差 (4 分支, 秩 256)** | 需按 4 × 2048 × 256 估算 | 计划未算 |
+| MTP | ~2B | 1 层 |
+
+**门控残差的额外开销**（此前计划未计入）：每层 4 个分支 × (2048 → 256 降秩 + 256 → 2048 升秩) 权重
+= 4 × (2048×256 + 256×2048) × 40 层 ≈ 4 × 1.05M × 40 = **168M 参数 ≈ 0.17B**
+（若只存降秩矩阵则更小）。相对 32.21B 的 routed experts 可以忽略，但**计算路径上每层多 4 次小 GEMM**，需计入 kernel 数量与延迟。
+
+---
+
+## D-011 FP8 checkpoint 只量化 Routed Experts
+
+来源：**[核实源码]** `models/Qwen4-35B-A3B-FP8/config.json` 的 `quantization_config`
+
+```json
+{"quant_method": "fp8", "weight_per_tensor": false, "act_per_tensor": false,
+ "activation_scheme": "dynamic", "weight_block_size": [128, 128],
+ "modules_to_not_convert": [809 条]}
+```
+
+`modules_to_not_convert` 809 条分类：
+
+| 类别 | 条数 |
+|---|---|
+| hyper_connection | 250 |
+| router / shared_expert_gate | 123 |
+| linear_attn（in_proj_a/b/qkv/z, out_proj）与 shared_expert 等 | 392 |
+| conv1d | 30 |
+| mtp | 9 |
+| ple（conv1d / key_proj / value_proj） | 3 |
+| lm_head | 1 |
+| embed_tokens | 1 |
+
+**未被排除的只剩 `mlp.experts.*`。**
+即：**FP8 只作用于 Routed Experts，其余全部 BF16/F32。**
+
+### 对路线 P 的意义
+
+1. Routed experts 可直接从 **128×128 block-scaled E4M3** 出发再量化
+2. GDN / QSA / HC / shared / emb / head 拿到的就是 **BF16**，不受 FP8 block scale 布局影响
+3. `activation_scheme: "dynamic"` → 激活是运行时动态量化，**不做离线 pretokenize**
+
+比计划 §3.1 假设简单：不需要从混合精度 FP8 解码全部权重。
+
+## D-012 tokenizer 与批次约束
+
+来源：**[核实源码]** config.json
+
+| 项 | 值 |
+|---|---|
+| vocab_size | **248,320** |
+| bos_token_id / eos_token_id | **248,044** |
+| pad_token_id | **None** |
+| tokenizer 实现 | `tiktoken` + `trust_remote_code=True` |
+| compat 模板 | `tokenizer-compat/`，**token ID 与参考实现不同** |
+
+**27B 的 SQ8 vocab 是 248,044，Qwen4 是 248,320 —— 不同，PPL 不可直接对比。**
+无 pad token 意味着变长批次需自行对齐（padding 逻辑不能依赖模型自带的 pad id）。
+
+## D-013 GDN state 是 fp32（与 27B 一致）
+
+来源：**[核实源码]** `mamba_ssm_dtype: "float32"`
+
+我们在 27B 上做的 **f16 张量核 chunk_recurrence**（PPL 2.1671，kernel −39.3%）**其数值前提在 Qwen4 上成立**：
+state 本身 f32 落地，只在每次 MMA 前转 f16。
+但注意 Qwen4 的 GDN head 几何不同：**V=32 / QK=16 / D=128**（27B 的对应值需另行核对），分片与 warp 划分需重算。
+
+## D-014 容量结论：BF16 物理不可能
+
+来源：**[用户实测]** 按 D-010/D-011 参数算术
+
+EP2 每卡 128 个完整 expert：
+
+| 精度 | Routed/卡 | 其他/卡 | 合计 GiB | 22 GiB 余量 |
+|---|---|---|---|---|
+| BF16 | 30.00 | 1.97 | **31.97** | **−9.97（不可能）** |
+| 官方 FP8 | 15.00 | 1.97 | **16.97** | +5.03（可行但紧） |
+| W4 纯 code | 7.50 | 1.97 | 9.47 | +12.53 |
+| **W4/W5 混合 4.58 bpw** | 8.59 | 1.97 | **10.56** | **+11.44** |
+
+**低比特是必需条件，不是优化项。**
+官方 FP8 可作为"先跑通"的中间态（余 5 GiB 够 KV/state/workspace 的最小配置），
+但要支持 32K 以上上下文与多 slot，必须走到 W4/W5。
