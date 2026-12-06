@@ -142,4 +142,44 @@ __global__ __launch_bounds__(Threads) void indexer_topk_kernel(
         if (chosen[0] < 0) return;
     }
 }
+
+// Ranks to physical KV indices: `searchsorted(mask, rank, right=True) - 1 + mask[0]`.
+//
+// A binary search per rank rather than a shared scan because the ranks are not
+// sorted -- `expand_groups` emits group_size consecutive ranks per selected group,
+// and the selected groups are ordered by score, so the rank sequence runs both ways.
+//
+// `-1` stays `-1` instead of being searched: it is the absent marker, and looking
+// it up would return the position of the mask's first element, which is a real key.
+//
+// The `+ mask[0]` term is the negative prefix of a packed mask. Leaving it out is
+// invisible when the prefix is zero and wrong whenever it is not, which is why it is
+// written as part of the search rather than as a post-pass.
+template <int Threads>
+__global__ __launch_bounds__(Threads) void indexer_ranks_to_kv_kernel(
+    const std::int32_t* ranks, const std::int32_t* cumulative, int mask_length,
+    std::int32_t* out, int count) {
+    const int prefix = cumulative[0];
+    for (int index = threadIdx.x + blockIdx.x * Threads; index < count;
+         index += blockDim.x * gridDim.x) {
+        const std::int32_t rank = ranks[index];
+        if (rank < 0) {
+            out[index] = -1;
+            continue;
+        }
+        // Lower bound for the first element strictly greater than `rank`.
+        int low  = 0;
+        int high = mask_length;
+        while (low < high) {
+            const int mid = low + (high - low) / 2;
+            if (cumulative[mid] <= rank) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        // `low` is the count of elements <= rank, so `low - 1` is the boundary.
+        out[index] = low - 1 + prefix;
+    }
+}
 }

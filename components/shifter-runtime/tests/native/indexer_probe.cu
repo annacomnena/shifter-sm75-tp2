@@ -86,7 +86,39 @@ static py::array_t<std::int32_t> topk(py::array_t<float, py::array::c_style> sco
     return result;
 }
 
+static py::array_t<std::int32_t> ranks_to_kv(
+        py::array_t<std::int32_t, py::array::c_style> ranks,
+        py::array_t<std::int32_t, py::array::c_style> cumulative) {
+    const int count = static_cast<int>(ranks.size());
+    const int mask_length = static_cast<int>(cumulative.size());
+    constexpr int Threads = 256;
+
+    std::int32_t* device_ranks = nullptr;
+    std::int32_t* device_cumulative = nullptr;
+    std::int32_t* device_out = nullptr;
+    cudaMalloc(&device_ranks, count * sizeof(std::int32_t));
+    cudaMalloc(&device_cumulative, mask_length * sizeof(std::int32_t));
+    cudaMalloc(&device_out, count * sizeof(std::int32_t));
+    cudaMemcpy(device_ranks, ranks.data(), count * sizeof(std::int32_t),
+               cudaMemcpyHostToDevice);
+    cudaMemcpy(device_cumulative, cumulative.data(), mask_length * sizeof(std::int32_t),
+               cudaMemcpyHostToDevice);
+
+    const int blocks = (count + Threads - 1) / Threads;
+    indexer::indexer_ranks_to_kv_kernel<Threads><<<blocks, Threads, 0, nullptr>>>(
+        device_ranks, device_cumulative, mask_length, device_out, count);
+    check("ranks_to_kv");
+    cudaDeviceSynchronize();
+
+    py::array_t<std::int32_t> result(count);
+    cudaMemcpy(result.mutable_data(), device_out, count * sizeof(std::int32_t),
+               cudaMemcpyDeviceToHost);
+    cudaFree(device_ranks); cudaFree(device_cumulative); cudaFree(device_out);
+    return result;
+}
+
 PYBIND11_MODULE(_indexer_probe, m) {
     m.def("score", &score);
     m.def("topk", &topk);
+    m.def("ranks_to_kv", &ranks_to_kv);
 }

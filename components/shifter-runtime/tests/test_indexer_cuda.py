@@ -129,3 +129,58 @@ def test_topk_output_scores_strictly_non_increasing(probe):
     assert all(np.diff(values) >= 0) is False, "scores must descend, not ascend"
     assert all(np.diff(values) <= 0), f"not descending: {values}"
     assert len(set(got.tolist())) == 20, "each group may appear once"
+
+
+def test_ranks_to_kv_matches_searchsorted(probe):
+    """`searchsorted(mask, rank, right=True) - 1 + mask[0]`, exactly."""
+    cumulative = np.array([0, 0, 1, 2, 2, 3, 4, 5], dtype=np.int32)
+    ranks = np.array([1, 3, 4, 5, 7], dtype=np.int32)
+    got = probe.ranks_to_kv(ranks, cumulative)
+    expected = np.searchsorted(cumulative, ranks, side="right") - 1 + cumulative[0]
+    np.testing.assert_array_equal(got, expected.astype(np.int32))
+
+
+def test_ranks_to_kv_preserves_the_absent_marker(probe):
+    """-1 must stay -1; searching it would land on a real key."""
+    cumulative = np.array([0, 1, 2, 3, 4], dtype=np.int32)
+    ranks = np.array([-1, 2, -1], dtype=np.int32)
+    got = probe.ranks_to_kv(ranks, cumulative)
+    assert got.tolist() == [-1, 2, -1]
+
+
+def test_ranks_to_kv_handles_a_packed_prefix(probe):
+    """A negative prefix reserves capacity; ranks inside the hole resolve negative."""
+    plain = np.array([0, 3, 6, 9, 12], dtype=np.int32)
+    packed = np.array([-3, 0, 3, 6, 9, 12], dtype=np.int32)
+    ranks = np.array([3, 6, 9], dtype=np.int32)
+    got_plain = probe.ranks_to_kv(ranks, plain)
+    got_packed = probe.ranks_to_kv(ranks, packed)
+    np.testing.assert_array_equal(
+        got_plain,
+        (np.searchsorted(plain, ranks, side="right") - 1 + plain[0]).astype(np.int32))
+    np.testing.assert_array_equal(
+        got_packed,
+        (np.searchsorted(packed, ranks, side="right") - 1 + packed[0]).astype(np.int32))
+
+
+def test_ranks_to_kv_handles_unsorted_ranks(probe):
+    """Groups are ordered by score, so the ranks are not monotone."""
+    cumulative = np.array([0] + list(range(1, 65)), dtype=np.int32)
+    rng = np.random.default_rng(4)
+    ranks = np.sort(rng.integers(1, 65, size=32)).astype(np.int32)
+    shuffled = ranks.copy()
+    rng.shuffle(shuffled)
+    got = probe.ranks_to_kv(shuffled, cumulative)
+    expected = (np.searchsorted(cumulative, shuffled, side="right") - 1
+                + cumulative[0]).astype(np.int32)
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_ranks_to_kv_handles_a_full_budget(probe):
+    """The real budget of 2048 ranks plus the tail, so the search is not a toy."""
+    cumulative = np.array([0] + list(range(1, 8193)), dtype=np.int32)
+    ranks = np.arange(1, 2049, dtype=np.int32)
+    got = probe.ranks_to_kv(ranks, cumulative)
+    expected = (np.searchsorted(cumulative, ranks, side="right") - 1
+                + cumulative[0]).astype(np.int32)
+    np.testing.assert_array_equal(got, expected)
