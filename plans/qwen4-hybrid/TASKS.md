@@ -32,7 +32,7 @@
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | **PASS**（25 项；6 个非直觉点；20KiB=10层；H8/KV1≠indexer） | `REPORTS/Q4-03.md` |
 | Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **PASS（静态）**：真实 tokenizer、assembly、memory 1600MiB / **BLOCKED**：PPL/KL 需融合 kernel | `REPORTS/Q4-04.md` |
 | MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | TODO | |
-| MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | TODO | |
+| MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | **PASS**（29 项；判定已有 attention/缺 indexer；12 vs 15 过准入；引用计数；rollback 恢复映射） | `REPORTS/MEM-02.md` |
 | QSA-01 | SM75 sparse attention optimized | Q4-04 | TODO | |
 | PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
