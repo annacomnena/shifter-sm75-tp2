@@ -21,12 +21,30 @@ def projection_probe(tmp_path_factory, quant_cuda_include):
     from torch.utils.cpp_extension import CUDA_HOME
     if CUDA_HOME is None:
         pytest.skip('CUDA headers required')
+    import os
     root = Path(__file__).resolve().parents[1]
-    libraries = Path(native.__file__).parent
     output = tmp_path_factory.mktemp('a16-projection') / ('_a16_projection_probe' + sysconfig.get_config_var('EXT_SUFFIX'))
     includes = subprocess.check_output([sys.executable, '-m', 'pybind11', '--includes'], text=True).split()
-    subprocess.run(['c++', '-O2', '-shared', '-std=c++20', '-fPIC', *includes,
-        '-I'+str(root/'src'), '-I'+str(Path(CUDA_HOME)/'include'), quant_cuda_include,
+    # The build tree keeps its shared objects under cuda/lib, not the top level,
+    # and platform.h is a generated header reached through cuda/generated. The
+    # feature macros are supplied by CMake in the real build, so the probe has to
+    # repeat them or a8.h fails on SHIFTER_NATIVE_HAS_TMA.
+    build_dir = os.environ.get('SHIFTER_NATIVE_BUILD_DIR') or str(root.parents[1] / 'build-sm75' / 'cuda')
+    libraries = Path(build_dir) / 'lib'
+    if not (libraries / 'libshifter_native_ops.so').exists():
+        libraries = Path(native.__file__).parent
+    generated = []
+    for candidate in (Path(build_dir) / 'generated', Path(build_dir).parent / 'generated'):
+        if candidate.is_dir():
+            generated = ['-I' + str(candidate)]
+            break
+    features = [f'-D{k}={v}' for k, v in (
+        ('SHIFTER_NATIVE_HAS_E0M3', 0), ('SHIFTER_NATIVE_HAS_FP8_MMA', 0),
+        ('SHIFTER_NATIVE_HAS_PROGRAMMATIC_DEPENDENT_LAUNCH', 0),
+        ('SHIFTER_NATIVE_HAS_SM75_CUTLASS', 1), ('SHIFTER_NATIVE_HAS_TMA', 0),
+        ('SHQ_CUDA_ENABLE_E0M3', 0), ('SHQ_CUDA_ENABLE_FP8_MMA', 0))]
+    subprocess.run(['c++', '-O2', '-shared', '-std=c++20', '-fPIC', *features, *includes,
+        '-I'+str(root/'src'), *generated, '-I'+str(Path(CUDA_HOME)/'include'), quant_cuda_include,
         str(root/'tests/native/a16_projection_probe.cpp'), '-L'+str(libraries),
         '-lshifter_native_ops', '-lshifter_native_core',
         '-L'+str(Path(CUDA_HOME)/'lib64'), '-lcudart',
