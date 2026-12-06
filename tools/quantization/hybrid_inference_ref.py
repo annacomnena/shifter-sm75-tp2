@@ -46,6 +46,11 @@ INDEXER_KV_HEADS = 1
 INDEXER_HEAD_DIM = 128
 INDEXER_BUDGET = 2048
 INDEXER_COMPRESS_RATIO = 4
+# The indexer caches keys only, one per COMPRESS_RATIO tokens: the group mean is
+# what gets normalised and rotated, and there is no value tensor at all. Counting
+# a value plane and counting per token are each wrong, and together they overstate
+# the cache eightfold.
+INDEXER_HAS_VALUE = False
 
 # From generation_config.json. Both are stop tokens; the pad id is also one of them.
 EOS_IDS = (248_046, 248_044)
@@ -112,7 +117,9 @@ def state_per_layer(tokens: int, kind: str) -> dict:
     """
     if kind == "full_attention":
         attention = tokens * ATTENTION_KV_HEADS * HEAD_DIM * 2 * 2      # K and V, BF16
-        indexer = tokens * INDEXER_KV_HEADS * INDEXER_HEAD_DIM * 2 * 2
+        planes = 1 if not INDEXER_HAS_VALUE else 2
+        keys = (tokens + INDEXER_COMPRESS_RATIO - 1) // INDEXER_COMPRESS_RATIO
+        indexer = keys * INDEXER_KV_HEADS * INDEXER_HEAD_DIM * planes * 2
         return {"attention_kv": attention, "indexer_kv": indexer,
                 "total": attention + indexer}
     # Linear attention keeps a recurrent state, not a KV cache: fixed per sequence.

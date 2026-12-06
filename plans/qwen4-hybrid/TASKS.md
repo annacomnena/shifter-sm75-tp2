@@ -33,6 +33,7 @@
 | Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **PASS（静态）**：真实 tokenizer、assembly、memory 1600MiB / **BLOCKED**：PPL/KL 需融合 kernel | `REPORTS/Q4-04.md` |
 | MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | **PASS**（26 项；判定 planner 为新；负结论 2048 只值 2.6%；收敛点 71494；位精确 0.0） | `REPORTS/MEM-01.md` |
 | MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | **PASS**（29 项；判定已有 attention/缺 indexer；12 vs 15 过准入；引用计数；rollback 恢复映射） | `REPORTS/MEM-02.md` |
+| INDEXER-KV | Indexer KV 布局 + D128 变换 + 组压缩 | MEM-02 | **PASS**：storage 已建 / append 未接；★ 修正 indexer 8× 高估（25%→3.125%），D-020 的 1320 MiB 正确 | `REPORTS/INDEXER-KV.md` |
 | QSA-01 | SM75 sparse attention optimized | Q4-04 | **BLOCKER FIXED**：真因是 grouped `kArenaBytes=4*KeyTile*256`（KeyTile=64 时 =65536 零余量），非 tiled 的 Br/Bc；14 失败全修，1180 passed | `QSA-01-BLOCKER.md`, `QSA-01-FIX.md` |
 | PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |

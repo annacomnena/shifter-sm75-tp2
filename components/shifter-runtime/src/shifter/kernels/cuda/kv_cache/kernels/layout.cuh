@@ -111,4 +111,14 @@ using Int8G64Layout  = QuantizedRowLayout<256, 4>;
 using Fp8G128Layout  = QuantizedRowLayout<256, 2, 1, 1>;
 using Nvfp4G16Layout = QuantizedRowLayout<128, 16, 2, 1>;
 
+// QSA indexer: one key head of 128 stored as int8 with a single per-row scale.
+// Distinct from Int8VectorLayout, which is 256-wide and carries K and V; the indexer
+// holds keys only, and one key per COMPRESS_RATIO tokens because what gets cached is
+// the group mean rather than a per-token vector. Sharing either assumption with the
+// attention cache overstates the indexer eightfold.
+inline constexpr int kIndexerHeadDim  = 128;
+inline constexpr int kIndexerKVHeads  = 1;
+inline constexpr int kIndexerCompress = 4;
+using IndexerLayout = QuantizedRowLayout<kIndexerHeadDim, 1>;
+
 } // namespace shifter_native::ops::detail::kv

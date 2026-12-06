@@ -45,6 +45,7 @@ for _entry in (_REPO / "tools" / "quantization",):
 
 kv_pool = pytest.importorskip("kv_pool")
 K = kv_pool
+MIB = 1024 ** 2
 
 APPEND_SOURCE = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" /
                  "kernels" / "cuda" / "kv_cache" / "append" / "kv_cache_append.cpp")
@@ -83,15 +84,27 @@ def test_the_full_geometry_branch_is_in_the_source():
     assert "kKVHeads       = 8" in source
 
 
-def test_no_indexer_channel_exists_in_the_cache_tree():
-    """The absence is the finding: grep must return nothing for indexer."""
+def test_the_indexer_channel_now_exists_but_only_as_storage():
+    """The layout and write kernel exist; the append dispatch still does not take them.
+
+    When this test was written the tree had no indexer channel at all, which was the
+    finding. The layout and a write kernel now exist, so the assertion changes to
+    what is actually true: storage primitives are present, while the append path --
+    the part that must widen its hardcoded head count -- is unchanged.
+    """
     tree = APPEND_SOURCE.parents[1]
-    hits = []
-    for path in tree.rglob("*"):
-        if path.is_file() and path.suffix in (".h", ".cpp", ".cu", ".cuh"):
-            if "indexer" in path.read_text(errors="ignore").lower():
-                hits.append(path.name)
-    assert hits == [], f"an indexer channel appeared: {hits}"
+    hits = sorted(path.name for path in tree.rglob("*")
+                  if path.is_file() and path.suffix in (".h", ".cpp", ".cu", ".cuh")
+                  and "indexer" in path.read_text(errors="ignore").lower())
+    assert "indexer.cuh" in hits, f"the indexer write kernel is missing: {hits}"
+    assert "layout.cuh" in hits
+    # The layout declares a 128-wide, single-head, single-plane indexer cache.
+    layout = (tree / "kernels" / "layout.cuh").read_text()
+    assert "IndexerLayout = QuantizedRowLayout<kIndexerHeadDim, 1>" in layout
+    # The append dispatch still validates against the attention geometry, so the
+    # two hardcoded head checks remain the blocker for wiring this up end to end.
+    append = APPEND_SOURCE.read_text()
+    assert append.count("num_kv_heads != kKVHeads") >= 2
 
 
 def test_the_cyclic_capacity_registry_is_hardcoded():
@@ -113,49 +126,67 @@ def test_the_cyclic_capacity_registry_is_hardcoded():
 # ---------------------------------------------------------------- geometry
 
 
-def test_the_indexer_is_a_quarter_of_the_attention_cache():
-    """20480 and 5120 bytes per token across ten full-attention layers."""
+def test_the_indexer_is_three_point_one_two_five_percent_of_attention():
+    """20480 and 640 bytes per token across ten full-attention layers.
+
+    The indexer share is 3.125%, not 25%. I originally recorded 25% after counting
+    a value plane the indexer does not have (overstating by 2) and counting per
+    token rather than per compressed key (overstating by 4). Together that is the
+    eightfold error this asserts against.
+    """
     assert K.attention_kv_per_token() == 20480
-    assert K.indexer_kv_per_token() == 5120
-    assert K.indexer_kv_per_token() / K.attention_kv_per_token() == 0.25
-    assert K.state_per_token()["total"] == 25600
+    assert K.indexer_kv_per_token() == 640
+    assert K.indexer_kv_per_token() / K.attention_kv_per_token() == 0.03125
+    assert K.state_per_token()["total"] == 21120
+    # The wrong figure, kept so the factor is pinned rather than remembered.
+    wrong = K.INDEXER_KV_HEADS * K.INDEXER_HEAD_DIM * 2 * K.FULL_LAYERS * 2
+    assert wrong == 5120
+    assert wrong / K.indexer_kv_per_token() == 8.0
 
 
 def test_per_token_sizes_decompose_as_expected():
-    """2 heads x 256 dim x 2 for K and V x 2 bytes, ten layers."""
+    """Attention has K and V; the indexer has one key per four tokens."""
     assert K.attention_kv_per_token() == 2 * 256 * 2 * 10 * 2
-    assert K.indexer_kv_per_token() == 1 * 128 * 2 * 10 * 2
+    # One key per COMPRESS_RATIO tokens, one plane, not two.
+    assert K.indexer_bytes_per_key() == 1 * 128 * 1 * 10 * 2
+    assert K.indexer_bytes_per_key() == 2560
+    assert K.indexer_kv_per_token() == 2560 // 4 == 640
+    assert K.INDEXER_HAS_VALUE is False
+    assert K.COMPRESS_RATIO == 4
 
 
 def test_request_state_scales_with_context_and_slots():
     base = K.request_state(1000)
     assert K.request_state(2000)["total"] == base["total"] * 2
     assert K.request_state(1000, slots=2)["total"] == base["total"] * 2
-    # 32K matches Q4-04's assembled figure for both caches.
+    # 32K single slot is 660 MiB, which is D-020's recorded figure.
     state = K.request_state(32768)
     assert state["attention"] == 640 * 1024 ** 2
-    assert state["indexer"] == 160 * 1024 ** 2
-    assert state["total"] == 800 * 1024 ** 2
+    assert state["indexer"] == 20 * 1024 ** 2
+    assert state["total"] == 660 * 1024 ** 2
+    assert (state["attention"] + state["indexer"]) / MIB == 660
 
 
 # ---------------------------------------------------------------- admission
 
 
 def test_admission_charges_both_caches():
-    """The over-admission is exactly the indexer's share."""
+    """The over-admission is the indexer's real share, which is 3.125%."""
     double = K.max_requests(NINETEEN_GIB, 32768, 2)
     attention_only = K.max_requests_attention_only(NINETEEN_GIB, 32768, 2)
-    assert double == 12
+    assert double == 14
     assert attention_only == 15
-    # The ratio is 1.25, which is where the indexer's quarter shows up.
-    assert attention_only / double == pytest.approx(1.25)
+    # One request, not three: the indexer is a thirty-second of the state, so the
+    # over-admission is proportionally small even though it is still an over-admission.
+    assert attention_only - double == 1
+    assert attention_only / double < 1.10
 
     requests = [{"context": 32768, "slots": 2} for _ in range(attention_only)]
     result = K.admit(NINETEEN_GIB, requests)
-    assert len(result["admitted"]) == 12, (
+    assert len(result["admitted"]) == 14, (
         "admitting on the attention cache alone would have taken 15"
     )
-    assert len(result["refused"]) == 3
+    assert len(result["refused"]) == 1
     for refused in result["refused"]:
         assert refused["shortfall"] > 0
 

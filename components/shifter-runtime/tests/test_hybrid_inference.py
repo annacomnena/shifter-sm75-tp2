@@ -176,14 +176,26 @@ def test_ple_sits_on_the_layer_the_config_names():
 
 
 def test_a_full_attention_layer_holds_two_caches():
-    """Attention KV is 2048 B per token; the indexer's is 512 B on top."""
+    """Attention KV is 2048 B per token; the indexer's is one key per four tokens.
+
+    The indexer has no value plane and stores the group mean, so at a single token
+    it holds one key of 256 B rather than a per-token figure. I first recorded 512
+    B per token -- a value plane it does not have, times four for the compression
+    it does -- and that inflated the whole cache eightfold.
+    """
     state = H.state_per_layer(1, "full_attention")
     assert state["attention_kv"] == 2048
-    assert state["indexer_kv"] == 512
-    assert state["total"] == 2560
-    # The indexer is exactly a quarter of the attention cache, which is the share
-    # that a budget omitting it would miss.
-    assert state["indexer_kv"] / state["attention_kv"] == 0.25
+    assert state["indexer_kv"] == 256          # one key, not one token's worth
+    assert state["total"] == 2304
+    assert H.INDEXER_HAS_VALUE is False
+    # Over four tokens the key stays one key while attention accumulates.
+    four = H.state_per_layer(4, "full_attention")
+    assert four["indexer_kv"] == 256
+    assert four["attention_kv"] == 8192
+    # Over eight tokens it becomes two keys.
+    eight = H.state_per_layer(8, "full_attention")
+    assert eight["indexer_kv"] == 512
+    assert eight["indexer_kv"] / eight["attention_kv"] == 0.03125
 
 
 def test_the_linear_layers_hold_a_fixed_state():
@@ -203,24 +215,22 @@ def test_qsa_state_scales_with_context_and_slots():
     assert doubled_slots == base * 2
 
 
-def test_thirty_two_k_with_two_slots_is_sixteen_hundred_mebibytes():
-    """1600 MiB: 1280 of attention KV plus 320 of indexer.
+def test_thirty_two_k_with_two_slots_is_thirteen_twenty_mebibytes():
+    """1320 MiB: 1280 of attention KV plus 40 of indexer.
 
-    The previously recorded 1320 MiB for this configuration omitted the indexer
-    entirely. Multiplying by ten layers first and then forgetting the indexer is
-    how 1600 becomes 1320; the ratio is what the test pins.
+    D-020 records 660 MiB per slot here, and recomputing from the geometry lands
+    on exactly that. My earlier version claimed D-020 had omitted the indexer and
+    that the true figure was 1600; the omission was mine.
     """
     total = H.qsa_state_bytes(32_768, slots=2)
-    assert total == 1600 * 2 ** 20
-    # The two components are separately checkable, which is what makes the
-    # indexer's contribution impossible to drop without the total changing.
-    attention_only = 2048 * 2 * 10 * 32_768
-    indexer_only = 512 * 2 * 10 * 32_768
-    assert attention_only == 1280 * 2 ** 20
-    assert indexer_only == 320 * 2 ** 20
-    assert total == attention_only + indexer_only
-    recorded = 1320 * 2 ** 20
-    assert total > recorded, "the recorded figure omitted the indexer"
+    assert total == 1320 * 2 ** 20
+    # state_per_layer is one layer; the 660 MiB figure is the sum over all ten.
+    one = H.state_per_layer(32_768, "full_attention")
+    assert one["attention_kv"] == 64 * 2 ** 20          # 64 MiB per layer
+    assert one["indexer_kv"] == 2 * 2 ** 20             # 2 MiB per layer
+    layers = len(H.full_attention_layers())
+    assert layers == 10
+    assert (one["attention_kv"] + one["indexer_kv"]) * layers == 660 * 2 ** 20
 
 
 def test_int8_halves_the_cache():

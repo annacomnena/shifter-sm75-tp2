@@ -47,9 +47,15 @@ MIB = 1024 ** 2
 # Attention: 2 kv heads of 256 per token, K and V, BF16.
 ATTENTION_KV_HEADS = 2
 ATTENTION_HEAD_DIM = 256
-# Indexer: 1 kv head of 128.
+# Indexer: 1 kv head of 128, key only.
 INDEXER_KV_HEADS = 1
 INDEXER_HEAD_DIM = 128
+# The indexer keeps no value tensor and stores the group mean, so one cached key
+# covers `COMPRESS_RATIO` tokens. Both facts are easy to miss and each doubles or
+# quadruples the estimate: counting a value plane overstates by 2, counting per
+# token instead of per group overstates by 4, and together by 8.
+INDEXER_HAS_VALUE = False
+COMPRESS_RATIO = 4
 
 FULL_LAYERS = 10              # layers 3, 7, ... 39
 BITS = 16
@@ -73,9 +79,20 @@ def attention_kv_per_token(layers: int = FULL_LAYERS) -> int:
     return ATTENTION_KV_HEADS * ATTENTION_HEAD_DIM * 2 * layers * BITS // 8
 
 
+def indexer_bytes_per_key(layers: int = FULL_LAYERS) -> int:
+    """Bytes one cached indexer key occupies, across every full-attention layer."""
+    planes = 1 if not INDEXER_HAS_VALUE else 2
+    return INDEXER_KV_HEADS * INDEXER_HEAD_DIM * planes * layers * BITS // 8
+
+
 def indexer_kv_per_token(layers: int = FULL_LAYERS) -> int:
-    """512 B per token, a quarter of the attention cache."""
-    return INDEXER_KV_HEADS * INDEXER_HEAD_DIM * 2 * layers * BITS // 8
+    """640 B per token: one key per `COMPRESS_RATIO` tokens, key only.
+
+    Counting a value plane and counting per token both overstate; together they
+    give 5120 B, which is eight times the real figure. That inflated the pool's
+    admission model by the same factor.
+    """
+    return indexer_bytes_per_key(layers) // COMPRESS_RATIO
 
 
 def state_per_token(layers: int = FULL_LAYERS) -> dict:
@@ -245,3 +262,25 @@ class Pool:
                 raise PoolError(f"page {page} is referenced with no owner")
             if self._refs[page] == 0 and self._owner[page] >= 0:
                 raise PoolError(f"page {page} has an owner but no reference")
+
+
+def check_against_d020(context: int = 32_768, slots: int = 2) -> dict:
+    """Cross-check the pool's per-token figures against D-020's recorded number.
+
+    D-020 records 660 MiB per slot at 32K, or 1320 MiB for two. Recomputing from
+    the geometry reproduces it exactly, which is what caught an eightfold
+    overestimate in the indexer: counting a value plane it does not have and
+    counting per token rather than per compressed key both inflate it.
+
+    The check is a function rather than a comment so a future edit that breaks the
+    geometry fails instead of silently changing the budget.
+    """
+    total = state_per_token()["total"] * context * slots
+    recorded = 1320 * MIB
+    if total != recorded:
+        raise PoolError(
+            f"{context} context with {slots} slots is {total / MIB:.0f} MiB, but "
+            f"D-020 records {recorded / MIB:.0f} MiB"
+        )
+    return {"context": context, "slots": slots, "bytes": total,
+            "mib": total // MIB, "matches_d020": True}

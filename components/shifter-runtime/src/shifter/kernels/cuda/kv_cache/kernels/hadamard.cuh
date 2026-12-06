@@ -64,4 +64,36 @@ __device__ __forceinline__ void normalized_hadamard_d256_inplace(float (&values)
     for (float& value : values) { value = __fmul_rn(value, 0x1p-4f); }
 }
 
+// One warp owns one D128 row. Lane l carries dimensions l+32*r in values[r] for r in
+// 0..3, so the lane axis spans 32 and the register axis spans 4.
+//
+// The normalization is sqrt(1/128), not the D256 variant's 0x1p-4 which is
+// sqrt(1/256). Copying 0x1p-4 from the 256-wide kernel would leave every indexer key
+// scaled by sqrt(2). sqrt(1/128) is not a power of two, so it is written as the
+// exact float32 closest to it rather than as 0x1p-3.5, which is not a valid literal.
+//
+// This is not a truncation of the 256-point transform. H128 and H256 are different
+// matrices, and taking the first four registers of the 256 variant applies the wrong
+// basis, which no scale factor can correct.
+__device__ __forceinline__ void normalized_hadamard_d128_inplace(float (&values)[4], int lane) {
+    hadamard_d32_columns_inplace(values, lane);
+
+#pragma unroll
+    for (int span = 1; span < 4; span <<= 1) {
+#pragma unroll
+        for (int base = 0; base < 4; base += 2 * span) {
+#pragma unroll
+            for (int offset = 0; offset < span; ++offset) {
+                const float low              = values[base + offset];
+                const float high             = values[base + offset + span];
+                values[base + offset]        = __fadd_rn(low, high);
+                values[base + offset + span] = __fsub_rn(low, high);
+            }
+        }
+    }
+
+#pragma unroll
+    for (float& value : values) { value = __fmul_rn(value, 0x1.6a09e6p-4f); }
+}
+
 } // namespace shifter_native::ops::detail::kv
