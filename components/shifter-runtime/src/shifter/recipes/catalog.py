@@ -39,5 +39,5 @@ BUNDLED_RECIPES = tuple(
     RecipeDeclaration('shifter/' + arch + '/cuda', arch,
                       'shifter.recipes.shifter.' + arch + '.cuda:RECIPE',
                       runtime_type='cuda', inspect_component=component_availability)
-    for arch in ('qwen3_5', 'qwen3_5_moe')
+    for arch in ('qwen3_5', 'qwen3_5_moe', 'qwen4_moe')
 )

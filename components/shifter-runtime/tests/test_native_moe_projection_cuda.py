@@ -12,14 +12,14 @@ native=pytest.importorskip('shifter._cuda')
 pytestmark=pytest.mark.skipif(not torch.cuda.is_available(),reason='CUDA required')
 
 @pytest.fixture(scope='module')
-def probe(tmp_path_factory, quant_cuda_include):
+def probe(tmp_path_factory, quant_cuda_include, native_lib_dir):
     if not native.device_capabilities(0)['compatible']:
         pytest.skip('compatible native build required')
     from torch.utils.cpp_extension import CUDA_HOME
     if CUDA_HOME is None:
         pytest.skip('CUDA compiler required')
     root=Path(__file__).resolve().parents[1]
-    library=Path(native.__file__).parent
+    library=native_lib_dir
     output=tmp_path_factory.mktemp('moe-projection')/('_moe_projection_probe'+sysconfig.get_config_var('EXT_SUFFIX'))
     includes=subprocess.check_output([sys.executable,'-m','pybind11','--includes'],text=True).split()
     major, minor = torch.cuda.get_device_capability(0)

@@ -6,16 +6,22 @@ from shifter.regions.shifter.qwen3_5.cuda import Qwen35Regions as CudaRegions, R
 
 
 def test_recipe_discovery_does_not_import_implementations():
+    # Pass the parent's import path through: the check runs in a fresh interpreter
+    # to prove discovery imports no implementation module, and without this it
+    # fails on `import shifter` before reaching anything the test is about.
+    import os
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(sys.path)
     subprocess.run([sys.executable, '-c', '''
 import sys
 from shifter.recipes.resolution import builtin_recipes
 items = builtin_recipes()
-assert {x.architecture for x in items} == {'qwen3_5', 'qwen3_5_moe'}
+assert {x.architecture for x in items} == {'qwen3_5', 'qwen3_5_moe', 'qwen4_moe'}
 assert all(x.runtime_type == 'cuda' for x in items)
 assert not any(x.startswith('shifter.recipes.shifter.') for x in sys.modules)
 assert 'torch' not in sys.modules
 assert 'shifter._cuda' not in sys.modules
-'''], check=True)
+'''], check=True, env=env)
 
 
 @pytest.mark.parametrize('pins', [{'gdn': 'missing'}, {'unknown': 'missing'}, []])

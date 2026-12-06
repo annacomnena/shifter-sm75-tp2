@@ -10,12 +10,12 @@ native=pytest.importorskip('shifter._cuda')
 pytestmark=pytest.mark.skipif(not torch.cuda.is_available(),reason='CUDA required')
 
 @pytest.fixture(scope='module')
-def probe(tmp_path_factory):
+def probe(tmp_path_factory,native_lib_dir):
     pytest.importorskip('pybind11')
     if not native.device_capabilities(0)['compatible']:
         pytest.skip('compatible native device required')
     from torch.utils.cpp_extension import CUDA_HOME
-    root=Path(__file__).resolve().parents[1];library=Path(native.__file__).parent
+    root=Path(__file__).resolve().parents[1];library=native_lib_dir
     output=tmp_path_factory.mktemp('int8-vector-kv')/('_int8_vector_kv_probe'+sysconfig.get_config_var('EXT_SUFFIX'))
     inc=subprocess.check_output([sys.executable,'-m','pybind11','--includes'],text=True).split()
     subprocess.run(['c++','-O2','-std=c++20','-shared','-fPIC',*inc,'-I'+str(root/'src'),'-I'+str(Path(CUDA_HOME)/'include'),str(root/'tests/native/int8_vector_kv_probe.cpp'),'-L'+str(library),'-lshifter_native_ops','-lshifter_native_core','-L'+str(Path(CUDA_HOME)/'lib64'),'-lcudart','-Wl,-rpath,'+str(library),'-o',str(output)],check=True,capture_output=True,text=True)

@@ -35,6 +35,44 @@ def quant_cuda_include() -> str:
     return "-I" + str(_REPO / "components" / "shifter-quant" / "include")
 
 
+@pytest.fixture(scope="session")
+def native_lib_dir():
+    """Directory holding the native shared libraries, for probe link lines.
+
+    `shifter._cuda` is an extension module at the build root, but its libraries are
+    built under cuda/lib. Taking `Path(native.__file__).parent` therefore points one
+    level too high and the probe fails to link -- reported as an error rather than
+    a skip. The build directory is the source of truth, so derive the library
+    location from it and fall back to the extension's own directory.
+    """
+    from pathlib import Path
+    import shifter._cuda as native
+
+    build = os.environ.get("SHIFTER_NATIVE_BUILD_DIR")
+    candidates = []
+    if build:
+        candidates.append(Path(build) / "lib")
+    candidates.append(Path(native.__file__).parent)
+    for candidate in candidates:
+        if candidate.is_dir() and any(candidate.glob("libshifter_native_core*")):
+            return candidate
+    pytest.skip(f"no native library directory among {[str(c) for c in candidates]}")
+
+
+@pytest.fixture(scope="session")
+def quant_cuda_sdk() -> str:
+    """The shifter-quant include directory, for probes that build against it.
+
+    Its consumers are the SM120a folded-preparation probes, which skip on this
+    machine anyway. Without the fixture those tests error during setup rather
+    than skip, which reports as a failure instead of "not applicable here".
+    """
+    path = _REPO / "components" / "shifter-quant" / "include"
+    if not path.is_dir():
+        pytest.skip(f"shifter-quant headers not present at {path}")
+    return str(path)
+
+
 # The build tree places its shared libraries under cuda/lib and its generated
 # headers under cuda/generated. The probe fixture compiles with whichever
 # nvcc CUDA_HOME selects, and CUDA 13 rejects an ambiguous __half construction

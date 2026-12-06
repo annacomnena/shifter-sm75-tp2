@@ -22,7 +22,7 @@
 | EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | **PASS**（CPU 参考 7/7、GPU 23 项含真实 NVLink 双线程握手、sanitizer 0） | `REPORTS/EP-02.md` |
 | EP-03 | 专家内 TP2 对照（EP2 同源） | EP-02, MOE-03 | TODO | |
 | EP-04 | 可选 trace-balanced EP / Hybrid | EP-03, Q4-04 | TODO | |
-| Q4-01 | Qwen4 Recipe + loader + HC | Q4-00, QT-03 | TODO | |
+| Q4-01 | Qwen4 Recipe + loader + HC | Q4-00, QT-03 | **PASS**（28 项；HC 与官方 1.4e-7；5 变体全检出；Recipe 6 region 中 4 复用） | `REPORTS/Q4-01.md` |
 | EMB-01 | Token Embedding GPU baseline + CPU Gather | Q4-01, WP-01 | TODO | |
 | EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | TODO | |
 | PLE-01 | 官方 N-gram hash 与行布局 reference | Q4-00 | **PASS**（23/23 差分通过，抓 2 个静默 bug） | `REPORTS/PLE-01.md` |

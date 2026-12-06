@@ -17,8 +17,8 @@ from shifter.weights.adapters.native_artifact.library import encode
 pytestmark=pytest.mark.skipif(not torch.cuda.is_available() or not hasattr(native,'initialize_quant_library'),reason='generic native build required')
 
 @pytest.fixture(scope='module')
-def probe(tmp_path_factory, quant_cuda_include):
-    root=Path(__file__).resolve().parents[1];libs=Path(native.__file__).parent
+def probe(tmp_path_factory, quant_cuda_include, native_lib_dir):
+    root=Path(__file__).resolve().parents[1];libs=native_lib_dir
     output=tmp_path_factory.mktemp('library-probe')/('_library_probe'+sysconfig.get_config_var('EXT_SUFFIX'))
     includes=subprocess.check_output([sys.executable,'-m','pybind11','--includes'],text=True).split()
     from torch.utils.cpp_extension import CUDA_HOME
