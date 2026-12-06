@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（config + 64,361 张量清单锁定；1 项遗留矛盾见下） | `REPORTS/Q4-00.md` |
 | BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
-| WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | TODO | |
+| WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | **PASS**（20 项；8 项容量与实测 ±5%；TP1 22.84 GiB 超设备） | `REPORTS/WP-01.md` |
 | MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | **PASS**（25 项差分对齐官方，抓 3 个静默 bug） | `REPORTS/QT-01.md` |
 | QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | **PASS**（真实 codec，确定性位精确，bpw 4.2578/5.2578/8.0078） | `REPORTS/QT-02.md` |
