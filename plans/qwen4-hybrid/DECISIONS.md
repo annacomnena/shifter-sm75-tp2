@@ -473,8 +473,16 @@ norm_query/norm_key/norm_conv (8192,)
 `ple_embed_dim=2048` 是**输出维度**（经 key_proj / value_proj 映射后）。
 128 个 shard 按行方向切的是"16 head × ~10M 行"的拼接表。
 
-**遗留硬矛盾**：`config.json` 的 `heads_per_ngram = 8`，但张量实测是 **16 个 head**。
-需参考实现（`encoding_qwen4.py` / `qwen4_detector.py`）确认；很可能是 8 heads × 2（bigram + trigram）或 bigram/trigram 各 8 head 的拼接。
+**矛盾已解决**（官方源码 `modeling_qwen4_moe.py:806`）：
+
+```python
+self.ngram_heads = (self.ngram_size - 1) * self.heads_per_ngram   # (3-1)*8 = 16
+```
+
+**16 = 2 种 n-gram 阶数（bigram + trigram）× 每阶 8 个 head。**
+`ngram_size=3`（trigram），`context_len = ngram_size-1 = 2`，即上下文长度 2 → 提供 bigram 与 trigram 两种。
+
+详见 `REPORTS/REFERENCE-IMPL.md` §1。
 
 **PLE 是 FP8，不是 BF16**（计划 §8.3 假设 BF16 → 实为 19.11 GiB FP8，BF16 会是 38.2 GiB）。
 CPU 侧 offload 需 E4M3 解包能力。
@@ -502,3 +510,198 @@ routed 全量 FP8 = 30.01 GiB → 128/256 = 15.00 GiB/卡
 自洽：`16.1e9 × 1 byte = 14.99 GiB` = 实测 FP8/卡 15.00 ✅
 
 **PLE 19.11 GiB 必须在 CPU/SSD，任何 GPU 方案都放不下。**
+
+---
+
+## D-020 QSA 的 KV cache 被封顶在 ~2051 token/层（推翻了先前的容量假设）
+
+来源：**[核实源码]** `modeling_qwen4_moe.py:1182` `select_compression_indices` + `:1399` `Qwen4MoeTextAttention`
+
+### 机制
+
+```python
+# 索引器：每 4 个 token 压缩成 1 个 block，打分后选 top-k
+group_budget = token_budget // group_size        # 2048 // 4 = 512 组
+groups = select_topk_indices(scores, group_budget)
+indices = (groups[...,None]*4 + arange(4)).flatten(-2)   # 展开回 token，≤2048
+# include_tail=True：再追加未完成的最后一组（≤3 token）
+```
+
+主 attention 只对选中的 token 做：
+```python
+attention_mask = build_attention_mask_from_topk(config, topk_indices, query_states, kv_length)
+```
+
+### 容量结论（对比先前假设）
+
+| 项 | 先前假设 | 源码实际 |
+|---|---|---|
+| 32K 上下文 KV | ~1 GiB（16 层 × 32K × int8） | **≈ 50 MiB** |
+| 主 KV 增长 | 随 ctx 线性 | **受 budget 2048 封顶，完全不增长** |
+| 仅有增长项 | — | 索引器压缩 KV：`32 B/token/层` |
+| 1M 上下文 KV | 无法估算 | **≈ 90 MiB** |
+
+10 层 QSA × 2051 token × 2 KV head × 256 dim × (K+V) × 2 B ≈ **40.1 MiB**
+索引器压缩 KV：10 层 × ctx × 128 dim × 1 head × 2 B ÷ 4 = ctx×32 B
+  → 32K: 10.0 MiB；128K: 40.0 MiB；1M: 80.0 MiB
+
+**先前的 1 GiB 估算高估约 20 倍。**
+
+### 影响：W4/W5 从"必需"降为"选择"
+
+官方 FP8 EP2 每卡 17.61 GiB，剩余 4.39 GiB。
+既然 KV 只需 50 MiB（32K）到 90 MiB（1M），**4.39 GiB 极其宽裕**。
+
+**重新定位：**
+- **BF16 仍然物理不可能**（32.62 GiB vs 22 GiB）
+- **官方 FP8 可以跑通，且有余量**
+- **W4/W5 是为了"更大 batch / 更多 slot / 更快 dequant 摊销"，而不是为了塞进显存**
+
+### 新增的性能代价（必须计入 PERF 预算）
+
+索引器打分矩阵是 `4 heads × T × (ctx/4)`：
+- ctx=32K → G=8192，矩阵 `4×T×8192`
+- ctx=128K → G=32768，矩阵 `4×T×32768`
+
+**在短上下文（<8K）索引器是纯开销，没有任何稀疏收益。**
+这是 QSA 的真实成本结构：用 `O(T·L/4)` 的打分换 `O(T·2051)` 的 attention。
+
+`include_tail=True` 时最多选 2048+3 = **2051** 个 token。
+
+---
+
+## D-021 Hyper-Connections 的真实语义（修正先前的"四路独立残差流"）
+
+来源：**[核实源码]** `modeling_qwen4_moe.py:1491` `Qwen4MoeTextGatedResidual`
+
+```python
+hc_norm              = RMSNorm(8192, group_size=2048)    # 分 4 组归一化
+input_mix_weight_down = Linear(8192, 256)                # hc_lowrank=256
+input_mix_weight_up   = Linear(256, 8192)
+block_inject_weight   = Linear(8192, 4)                  # 4 个标量
+
+forward(hyper_input):                                    # (B,T,8192)
+    normed = hc_norm(hyper_input)
+    w = sigmoid(input_mix_weight_up(silu(input_mix_weight_down(normed) / 4)))
+    mixed = (w.unflatten(-1,(4,2048)) * normed.unflatten(-1,(4,2048))).mean(dim=-2)   # → 2048
+    inject = 2*sigmoid(block_inject_weight(normed) / 4)                               # → (B,T,4)
+    return mixed, hyper_input, inject
+```
+
+每层调用两次（`attn_hyper_connection` / `mlp_hyper_connection`）：
+```python
+hidden, hyper_input, inj = hc(hidden)
+hidden = mixer(hidden)                                   # GDN 或 QSA，输入 2048
+hidden = hyper_input + (hidden.unsqueeze(-2) * inj.unsqueeze(-1)).flatten(-2)   # 加回 8192
+```
+
+### 修正内容
+
+| 先前描述 | 实际 |
+|---|---|
+| "4 条独立残差流，各 2048" | **残差是单一 8192 张量，4 是 `hc_count` 分组** |
+| "每层 4 次小 GEMM，共 160 次" | ✅ 正确（2 次 HC × 2 GEMM） |
+| HC 只在 MLP 前 | **attn/mixer 前也有一次** |
+| — | 另有全局 `hyper_connection_mixer`（`use_combine=False`，无 inject） |
+
+计算量：每层 `2×(8192×256 + 256×8192) + 2×(8192×4)` ≈ 8.39M MAC
+40 层 ≈ 335M MAC vs routed experts 1007M MAC → **约占 1/3**，不可忽略。
+
+---
+
+## D-022 MoE 参考实现的张量布局差异（转换注意）
+
+来源：**[核实源码]** `modeling_qwen4_moe.py:668` `Qwen4MoeTextExperts`
+
+```python
+gate_up_proj = Parameter(num_experts, 2*intermediate, hidden)   # (256,1024,2048) 合并
+down_proj    = Parameter(num_experts, hidden, intermediate)     # (256,2048,512)
+...
+gate, up = linear(x, gate_up_proj[e]).chunk(2, dim=-1)          # 前一半是 gate
+```
+
+**checkpoint 里 gate/up 是分开的**（`experts.N.gate_proj` (512,2048) / `up_proj` (512,2048)）。
+→ **转换时必须按 `[gate; up]` 顺序 concat**，否则 `chunk(2)` 取错。
+
+路由器（`norm_topk_prob=True`，config 默认值，未在 config.json 显式给出）：
+```python
+probs = softmax(logits.float(), -1)
+top_value, top_idx = topk(probs, 8)
+top_value /= top_value.sum(-1, keepdim=True)    # ← 必须复刻
+```
+
+共享专家：
+```python
+shared_expert = MLP(intermediate=512)
+shared_expert_gate = Linear(2048, 1)
+```
+
+---
+
+## D-023 PLE 可在 CPU 完全离线复现（无随机性）
+
+来源：**[用户实测]** 复现验证
+
+`layer_multipliers` 用 splitmix64 确定性生成：
+```python
+_MASK64=(1<<64)-1; _SPLITMIX_GAMMA=0x9E3779B97F4A7C15
+_SPLITMIX_M1=0xBF58476D1CE4E5B9; _SPLITMIX_M2=0x94D049BB133111EB
+_PRIME_1=10007; seed=1234 (config 默认)
+
+def splitmix64(v):
+    v=(v+_SPLITMIX_GAMMA)&_MASK64
+    v=((v^(v>>30))*_SPLITMIX_M1)&_MASK64
+    v=((v^(v>>27))*_SPLITMIX_M2)&_MASK64
+    return (v^(v>>31))&_MASK64
+
+half = max(1,((1<<63)-1)//max(248320,1)//2)
+base = seed + _PRIME_1*ple_layer_index
+mult[i] = 2*(splitmix64((base+_SPLITMIX_GAMMA*(i+1))&_MASK64) % half) + 1
+```
+
+**验证：`build(248320,3,0,1234)` 输出 `[23703573157769, 20109073645365, 8052911324071]`，
+与 checkpoint 逐位一致。** ✅
+
+词表大小：`_find_nth_prime_after(9_999_999, global_head_idx+1)` —— 纯素数搜索，确定性。
+填充：`ceil(160003086/512)*512 = 160003584`。
+
+**结论：PLE 的索引计算与词表布局可 100% 在 CPU 复现，不需要任何浮点或随机。**
+这是 PLE-01 的完备前提。
+
+---
+
+## D-024 PLE 注入目标与门控（修正先前描述）
+
+来源：**[核实源码]** `modeling_qwen4_moe.py:912` `Qwen4MoeTextPLELayer`
+
+```python
+key_proj   = Linear(2048, 8192)        # ple_embed_dim → hc_hidden_size
+value_proj = Linear(2048, 2048)        # ple_embed_dim → hidden_size
+norm_key/norm_query/norm_conv = RMSNorm(8192, group_size=2048)
+conv1d     = Conv1d(8192,8192,kernel=4,groups=8192,dilation=3)   # depthwise, dilation=ngram_size
+short_conv_state_len = (4-1)*3 = 9
+```
+
+前向：
+```python
+emb = ple_embedding(input_ids)                    # (B,T,2048)
+key_normed   = norm_key(key_proj(emb))            # (B,T,4,2048)
+value        = value_proj(emb)                    # (B,T,2048)
+query_normed = norm_query(hidden_states)          # (B,T,4,2048)  ← 入参是 8192 维
+gate = (key_normed*query_normed).sum(-1,keepdim).div(sqrt(2048))
+gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()      # 保号平方根，不是纯 sigmoid
+gated = sigmoid(gate) * value.unsqueeze(-2)
+out = gated + short_conv(norm_conv(gated))        # 残差 + depthwise conv(silu)
+```
+
+**修正**：
+- PLE **输出 8192 维**（注入 HC 的 4 路拼接），不是 2048
+- 门控是 **保号平方根后再 sigmoid**，不是单纯 sigmoid
+- `conv1d` 是 **depthwise、dilation=3、kernel=4、带 silu**
+
+官方关于 PLE 显存的注释（`modeling_qwen4_moe.py:1016`）：
+```
+# This embedding is so big (~95 GiB) ... we must completely skip it from device_map
+_no_placement_params = ["ple.ple_embedding.ngram_embedding.weight"]
+```
+**CPU offload 是官方设计，不是我们的妥协。**

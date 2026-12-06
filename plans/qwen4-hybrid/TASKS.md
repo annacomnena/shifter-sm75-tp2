@@ -99,13 +99,14 @@ Shared expert 侧 `operands.cpp:58-66`：INT8 channel **已是 `valid_linear_pol
 MoE workspace 参考（`groupwise_int/workspace.h`）：H2048/I512 下 55,360 B/token = 54.0625 KiB/token；
 C=8192 时三项 432.50 MiB/卡。EP2 不自动减半，第一版按最坏 A=8C 分配。
 
-## Q4-00 遗留硬矛盾（需参考实现确认）
+## Q4-00 遗留矛盾 —— 已解决
 
-`config.json` 的 `heads_per_ngram = 8`，但权重实测 **16 个 head**
-（`ngram_heads_offsets` / `ngram_heads_vocab_sizes` 各 16 项）。
-可能是 8 heads × 2（bigram/trigram 各一套），或 PLE 与 MTP 各有 8。
+`heads_per_ngram=8` vs 16 head 的矛盾由官方源码解决：
+`self.ngram_heads = (self.ngram_size - 1) * self.heads_per_ngram` = **(3-1)×8 = 16**
+即 **bigram + trigram 两阶，每阶 8 个 head**。
 
-**解法**：读 `encoding_qwen4.py` / `qwen4_detector.py`（已随权重下载）。
+参考实现已全部读通，见 `REPORTS/REFERENCE-IMPL.md`。
+`layer_multipliers` 已在 CPU 位精确复现（`[23703573157769, 20109073645365, 8052911324071]`）。
 
 ## Q4-00 对计划的结构性修正（Q4-01 前必须吸收）
 
@@ -116,3 +117,26 @@ C=8192 时三项 432.50 MiB/卡。EP2 不自动减半，第一版按最坏 A=8C 
 | **C-03** | PLE 是 **16 head × 独立 ~10M 词表 × 128 维**，128 shard | PLE-01/02/03 |
 | **C-05** | PLE 是 **FP8**（19.11 GiB），不是 BF16（38.2 GiB） | PLE-01、CPU offload |
 | **C-04** | FP8 只量化 routed experts，其余 BF16 | QT-01/02 简化 |
+
+## 参考实现带来的重大修正（影响任务优先级）
+
+来源：`REPORTS/REFERENCE-IMPL.md`（transformers 5.26.0 `qwen4_moe`）
+
+| 编号 | 内容 | 影响 |
+|---|---|---|
+| **R-4 / D-020** | **QSA 的 KV 被封顶在 ~2051 token/层**。32K 上下文 KV ≈ **50 MiB**（非 1 GiB），1M 也仅 ~90 MiB | **W4/W5 从"容量必需"降为"性能选择"**；MEM-01/02 全部重估 |
+| **R-5 / D-024** | PLE 输出 **8192 维**（注入 HC 拼接），门控是"保号平方根+sigmoid" | PLE-01/02 设计需改 |
+| **R-2 / D-021** | HC 是**单一 8192 残差 + 4 组归一化**，每层 2 次 HC（attn + mlp） | Q4-01 工作量比预想大（每层 4 次额外 GEMM） |
+| **D-020 新增成本** | 索引器打分矩阵 `4 × T × ctx/4`，ctx=32K → `4×T×8192` | **PERF-01/02 必须计入**；短上下文是纯开销 |
+| **D-022** | MoE 参考实现用合并的 `gate_up_proj`，转换需 concat `[gate; up]` | MOE-01/02 |
+| **D-022** | `norm_topk_prob=True`（config 默认），8 专家概率须重新归一化 | MOE-01 必须复刻 |
+| **D-023** | PLE 索引与词表 **可 100% CPU 离线复现**（splitmix64 已位精确验证） | **PLE-01 前提已完备，可以立刻开始** |
+
+## 优先级调整建议
+
+原 §12 的第一轮是 Q4-00 / BASE-01 / QT-01/02 / MOE-01。
+
+**Q4-00 与 BASE-01 已 PASS**，建议以**零 GPU 风险**的顺序推进：
+1. **PLE-01**（CPU reference fixture）—— 前提已完备（D-023 位精确复现）
+2. **MOE-01**（SM75 MoE 路径验证）—— 需 GPU，但可用合成权重
+3. **QT-01/02**（Q8 reader + CPU codec）—— 纯 CPU
