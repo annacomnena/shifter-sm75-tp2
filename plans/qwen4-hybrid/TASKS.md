@@ -30,7 +30,7 @@
 | PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | **PASS**（19 项；gather 125.5→38.3µs；预取 1.8×；cache 局部性 0.00/0.0017 判否） | `REPORTS/PLE-03.md` |
 | Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | **PASS**（28 项；官方 5.4e-7；跨 chunk/逐 token 位精确 0.0；prefix 尾部九列） | `REPORTS/Q4-02.md` |
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | **PASS**（25 项；6 个非直觉点；20KiB=10层；H8/KV1≠indexer） | `REPORTS/Q4-03.md` |
-| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | TODO | |
+| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **PASS（静态）**：真实 tokenizer、assembly、memory 1600MiB / **BLOCKED**：PPL/KL 需融合 kernel | `REPORTS/Q4-04.md` |
 | MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | TODO | |
 | MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | TODO | |
 | QSA-01 | SM75 sparse attention optimized | Q4-04 | TODO | |
