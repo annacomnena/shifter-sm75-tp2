@@ -57,7 +57,18 @@ void kv_cache_append_prefix_dispatch(const Tensor& k, const Tensor& v, const Ten
         PagedKVLayerView single{cache.k_pages, cache.v_pages, cache.k_scale_pages,
                                 cache.v_scale_pages, cache.head_dim, cache.num_kv_heads,
                                 cache.storage};
-        kv::launch_indexer_write(k, positions, single, false, stream);
+        // A masked append has fewer valid tokens than the width implies -- that is
+        // exactly what `counts` carries, and it is why the indexer cannot take the
+        // direct path whenever a valid prefix is present. Passing the width through
+        // would write a key for every padding position.
+        if (v.data)
+            throw std::invalid_argument(
+                "kv_cache_append_prefix: indexer cache takes keys only");
+        if (envelope.min_count < envelope.max_count ||
+            envelope.max_count < static_cast<std::uint32_t>(k.ne[2]))
+            kv::launch_indexer_write_masked(k, positions, counts, table_rows, cache, stream);
+        else
+            kv::launch_indexer_write(k, positions, single, stream);
         return;
     }
     if (cache.head_dim == 256) {

@@ -53,17 +53,49 @@ inline void launch_indexer_write(const IndexerWriteArguments& a, Metadata metada
 }
 
 inline void launch_indexer_write(const Tensor& keys, const Tensor& positions,
-                                 PagedKVLayerView cache, bool masked, cudaStream_t stream) {
+                                 PagedKVLayerView cache, cudaStream_t stream) {
     const auto a = indexer_arguments(keys, positions, cache);
-    if (masked) {
-        // BatchMetadata needs a valid_columns tensor that this entry point does not
-        // receive; refusing is better than writing keys for positions that are padding.
-        throw std::invalid_argument(
-            "indexer write: masked input requires an explicit valid-columns path");
-    }
     launch_indexer_write(a, DirectMetadata{static_cast<const std::int64_t*>(
                             cache.k_pages.records.page_offsets.data)},
                          stream);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+// Masked: fewer tokens are valid than the width suggests, so the key count comes
+// from `valid_tokens` rather than from the launch geometry. The kernel already
+// reads it that way, which is why this is a metadata change and not a second
+// kernel -- the direct path was the one that assumed every position is real.
+//
+// The table is selected per batch row, so a packed batch resolves each sequence's
+// keys against its own page table. `counts` carries the per-batch valid token
+// counts, which is what makes the key count come from real tokens rather than from
+// the width.
+inline void launch_indexer_write_masked(const Tensor& keys, const Tensor& positions,
+                                        const Tensor& counts, const Tensor& table_rows,
+                                        PagedKVBatchLayerView cache, cudaStream_t stream) {
+    if (keys.dtype != DType::BF16) {
+        throw std::invalid_argument("indexer write: keys must be BF16");
+    }
+    if (counts.dtype != DType::I32 || table_rows.dtype != DType::I32) {
+        throw std::invalid_argument("indexer write: counts and table_rows must be I32");
+    }
+    if (keys.ne[3] < 1) {
+        throw std::invalid_argument("indexer write: batch must be positive");
+    }
+    const auto& offsets = cache.k_pages.records.page_offsets;
+    if (offsets.ne[0] % keys.ne[3] != 0) {
+        throw std::invalid_argument(
+            "indexer write: table row count is not a multiple of the batch");
+    }
+    const auto a = IndexerWriteArguments{
+        static_cast<const __nv_bfloat16*>(keys.data),
+        static_cast<const std::int32_t*>(positions.data), cache.k_pages.data(),
+        cache.k_scale_pages.data(), keys.ne[2], keys.ne[3]};
+    const BatchMetadata<true> metadata{
+        static_cast<const std::int64_t*>(offsets.data),
+        static_cast<const std::int32_t*>(counts.data),
+        static_cast<const std::int32_t*>(table_rows.data), offsets.ne[0] / keys.ne[3]};
+    launch_indexer_write(a, metadata, stream);
     CUDA_CHECK(cudaGetLastError());
 }
 

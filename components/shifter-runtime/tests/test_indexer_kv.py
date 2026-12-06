@@ -382,6 +382,42 @@ def test_the_append_validators_accept_the_indexer():
     assert append.count("num_kv_heads != kKVHeads") >= 2
 
 
+def test_the_masked_path_reads_the_valid_count_rather_than_the_width():
+    """A valid prefix means fewer keys than the width implies.
+
+    The kernel already derives keys from `valid_tokens`, so masked support is a
+    metadata change: the direct path assumed every position is real, and the masked
+    one supplies the per-batch counts. Refusing the masked case instead would leave
+    the indexer unable to serve a decode step whose last group is partly padding.
+    """
+    header = (_KERNELS / "write" / "indexer_write.cuh").read_text()
+    assert "launch_indexer_write_masked" in header
+    assert "BatchMetadata<true>" in header
+    assert "counts" in header and "table_rows" in header
+    # The table stride is derived, not assumed to equal the row count.
+    assert "offsets.ne[0] / keys.ne[3]" in header
+    assert "not a multiple of the batch" in header
+
+
+def test_the_dispatch_chooses_the_masked_path_from_the_envelope():
+    """`max_count < width` means some positions are padding, which forces the masked path."""
+    dispatch = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" /
+                "kernels" / "cuda" / "kv_cache" / "append" / "dispatch.cu").read_text()
+    assert "launch_indexer_write_masked" in dispatch
+    assert "envelope.max_count < static_cast<std::uint32_t>(k.ne[2])" in dispatch
+    # And the unmasked path is still reachable, so the branch is not one-sided.
+    assert "launch_indexer_write(k, positions, single, stream)" in dispatch
+
+
+def test_the_masked_path_still_refuses_a_value_plane():
+    """Keys-only holds on both paths; only the metadata differs."""
+    dispatch = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" /
+                "kernels" / "cuda" / "kv_cache" / "append" / "dispatch.cu").read_text()
+    indexer_branch = dispatch[dispatch.index("kIndexerKVHeads"):]
+    indexer_branch = indexer_branch[:indexer_branch.index("head_dim == 256")]
+    assert "indexer cache takes keys only" in indexer_branch
+
+
 def test_the_kernel_rejects_a_per_token_layout():
     """The key index is derived from the token index through the ratio, not copied."""
     source = (_KERNELS / "write" / "indexer.cuh").read_text()

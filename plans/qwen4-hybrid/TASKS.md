@@ -35,6 +35,7 @@
 | MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | **PASS**（29 项；判定已有 attention/缺 indexer；12 vs 15 过准入；引用计数；rollback 恢复映射） | `REPORTS/MEM-02.md` |
 | INDEXER-KV | Indexer KV 布局 + D128 变换 + 组压缩 + append 接线 | MEM-02 | **PASS**：storage + dispatch 已接 / read 侧未做；★ 修正 indexer 8× 高估（25%→3.125%）| `REPORTS/INDEXER-KV.md`, `INDEXER-KV-WIRING.md` |
 | QSA-CONSUMER | Indexer score + top-k 选择 | INDEXER-KV | **PASS**（33 项；★ mask 轴向修正；120/120 对拍官方；packed 前缀三条断言）| `REPORTS/QSA-CONSUMER.md` |
+| INDEXER-MASKED | Indexer valid-prefix 写入 | QSA-CONSUMER | **PASS**（26 项；判据 `max_count < width`；table stride 推导；keys-only 两路共享）| `REPORTS/INDEXER-MASKED.md` |
 | QSA-01 | SM75 sparse attention optimized | Q4-04 | **BLOCKER FIXED**：真因是 grouped `kArenaBytes=4*KeyTile*256`（KeyTile=64 时 =65536 零余量），非 tiled 的 Br/Bc；14 失败全修，1180 passed | `QSA-01-BLOCKER.md`, `QSA-01-FIX.md` |
 | PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
