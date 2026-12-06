@@ -223,6 +223,62 @@ def test_the_new_blocks_are_optional_so_qwen3_5_pays_nothing():
         assert re.search(rf"\b{member}\b", block)
 
 
+_WEIGHTS = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+            / "shifter" / "qwen3_5" / "native" / "weights.h")
+_LOADER = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+           / "shifter" / "qwen3_5" / "native" / "execution" / "parameters.cpp")
+
+
+def test_block_weights_carry_the_new_sources():
+    text = _WEIGHTS.read_text()
+    block = text[text.index("struct BlockWeights"):]
+    block = block[:block.index("};")]
+    for member in ("ple", "attn_hyper_connection", "mlp_hyper_connection"):
+        assert f"std::optional<" in block and member in block
+
+
+def test_the_embedding_table_is_a_shard_vector_not_one_weight():
+    """128 NF4 shards, and the shard range is chosen by ple_layer_index, not layer."""
+    text = _WEIGHTS.read_text()
+    assert "std::vector<WeightId> embedding_shards" in text
+
+
+def test_block_inject_is_a_maybe_weight():
+    """Absence is an unset WeightId, not a zero tensor: zero still contributes."""
+    text = _WEIGHTS.read_text()
+    assert "WeightId norm, input_mix_down, input_mix_up, block_inject" in text
+    loader = _LOADER.read_text()
+    assert "w.block_inject.index != std::numeric_limits<std::size_t>::max()" in loader
+
+
+def test_the_loader_tests_absence_before_binding_block_inject():
+    """Binding an unset WeightId would read index max() and abort."""
+    loader = _LOADER.read_text()
+    fn = loader[loader.index("HyperConnectionParameters hyper_connection("):]
+    fn = fn[:fn.index("    PleParameters ple(")]
+    assert "if (w.block_inject.index" in fn
+    assert "out.block_inject = tensor(w.block_inject);" in fn
+
+
+def test_the_loader_builds_ple_rows_from_the_weights():
+    """projection_rows is derived, so it cannot disagree with the checkpoint."""
+    loader = _LOADER.read_text()
+    fn = loader[loader.index("PleParameters ple("):]
+    fn = fn[:fn.index("BlockParameters block(")]
+    assert "key.shape[0]" in fn and "value.shape[0]" in fn
+    assert "out.projection_rows = {rows[0], rows[1], rows[0], rows[0]}" in fn
+
+
+def test_the_loader_only_builds_blocks_the_checkpoint_declares():
+    """Each new stage is behind an optional test, so Qwen3.5 builds none of them."""
+    loader = _LOADER.read_text()
+    block = loader[loader.index("BlockParameters block("):]
+    block = block[:block.index("    ops::MoeExecutionHints prefetch(")]
+    for guard in ("if (w.ple)", "if (w.attn_hyper_connection)",
+                  "if (w.mlp_hyper_connection)"):
+        assert guard in block, f"{guard} missing"
+
+
 def test_parameters_still_compile(tmp_path, quant_cuda_include):
     """The header must survive a real compile: a missing include is not a test failure."""
     nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")

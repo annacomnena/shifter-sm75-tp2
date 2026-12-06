@@ -86,6 +86,41 @@ public:
         });
     }
 
+    HyperConnectionParameters hyper_connection(const HyperConnectionWeights& w) const {
+        HyperConnectionParameters out;
+        out.norm = tensor(w.norm);
+        out.input_mix_down = linear(w.input_mix_down);
+        out.input_mix_up   = linear(w.input_mix_up);
+        // The top-level mixer has no block to inject into and carries no such tensor,
+        // which is expressed as an unset WeightId rather than a zero tensor: a zero
+        // injection still contributes a term to the mix, a missing one does not.
+        if (w.block_inject.index != std::numeric_limits<std::size_t>::max())
+            out.block_inject = tensor(w.block_inject);
+        return out;
+    }
+
+    PleParameters ple(const PleWeights& w) const {
+        // The row count is derived from the projections rather than stored: key_proj is
+        // [hc_count * hidden, ple_embed_dim] and value_proj is [hidden, ple_embed_dim],
+        // so the two rows together state the split without a separate field that could
+        // disagree with the weights.
+        const auto& key   = model_.input(w.key_proj).weight;
+        const auto& value = model_.input(w.value_proj).weight;
+        const std::array rows{dimension(key.shape[0]), dimension(value.shape[0])};
+        PleParameters out;
+        out.key_proj   = linear(w.key_proj);
+        out.value_proj = linear(w.value_proj);
+        out.norm_key   = tensor(w.norm_key);
+        out.norm_query = tensor(w.norm_query);
+        out.norm_conv  = tensor(w.norm_conv);
+        out.conv_kernel = tensor(w.conv_kernel);
+        out.layer_multipliers = tensor(w.layer_multipliers);
+        // Shards are dynamic: the count comes from the checkpoint's own split, and a
+        // second PLE layer reads a different range of the same table.
+        out.projection_rows = {rows[0], rows[1], rows[0], rows[0]};
+        return out;
+    }
+
     BlockParameters block(const BlockWeights& w) const {
         BlockParameters out;
         out.input_norm          = tensor(w.input_norm);
@@ -125,6 +160,17 @@ public:
             out.projection_prefetch =
                 prefetch(std::get<GdnParameters>(out.mixer).projection, g.query);
         }
+        if (w.ple)
+            out.ple = with_context(model_.weight(w.ple->key_proj).name,
+                                   [&] { return ple(*w.ple); });
+        if (w.attn_hyper_connection)
+            out.attn_hyper_connection =
+                with_context(model_.weight(w.attn_hyper_connection->norm).name,
+                             [&] { return hyper_connection(*w.attn_hyper_connection); });
+        if (w.mlp_hyper_connection)
+            out.mlp_hyper_connection =
+                with_context(model_.weight(w.mlp_hyper_connection->norm).name,
+                             [&] { return hyper_connection(*w.mlp_hyper_connection); });
         return out;
     }
 

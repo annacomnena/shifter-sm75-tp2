@@ -186,6 +186,7 @@ threshold = 6*sqrt(energy/K)
 
 `6.33/2 = 3.17B` ↔ 官方 3B ✓。**lm_head 占 1/6**，EMB-02 优化有实际价值。
 | FUSE-01 | RegionBindings 加 PLE/HC 域 | FUSION-ASSESSMENT | **PASS**（8 项；★ `ple_lookup` 真名是 `ngram_embedding_lookup`；★ `hc_combine_norm` 重载使 decltype 歧义）| `REPORTS/FUSE-01.md` |
-| FUSE-02 | TextRun 插 PLE/HC 调用 | FUSE-01 | **待做** | — |
+| FUSE-02 | PLE/HC 权重定义与装填 | FUSE-03 | **PASS（装填层）**（20 项；★ 表是 128 分片 vector；★ `block_inject` 用未设 WeightId 表示缺失）| `REPORTS/FUSE-02.md` |
+| FUSE-02b | TextRun 层循环调用 PLE/HC + artifact 定义层 | FUSE-02 | **待做** | — |
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |

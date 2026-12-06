@@ -38,10 +38,37 @@ struct MoeWeights {
     DenseWeights shared;
 };
 
+// The n-gram PLE block's weights, on one layer of Qwen4 and none of Qwen3.5.
+//
+// The table is a bank of NF4 shards rather than a single WeightId: it is 57*1024^3
+// bytes across 128 files, far past a single object, and the shard index is
+// `ple_layer_index`, not the layer index -- so a checkpoint with PLE on two layers
+// reads two different shard ranges of the same table rather than two tables.
+struct PleWeights {
+    WeightId key_proj, value_proj;
+    WeightId norm_key, norm_query, norm_conv;
+    WeightId conv_kernel;
+    WeightId layer_multipliers;
+    std::vector<WeightId> embedding_shards;
+};
+
+// One hyper-connection mixer. `block_inject` is absent on the top-level mixer, which
+// has no block to inject into; a null WeightId is that absence rather than a zero
+// tensor, because a zero injection and a missing one are different statements.
+struct HyperConnectionWeights {
+    WeightId norm, input_mix_down, input_mix_up, block_inject;
+};
+
 struct BlockWeights {
     WeightId input_norm, post_attention_norm;
     std::variant<AttentionWeights, GdnWeights> mixer;
     std::variant<DenseWeights, MoeWeights> ffn;
+    // Absent on every Qwen3.5 layer. Present together on the one Qwen4 layer that has
+    // PLE, which is also the reason the two are separate members: the hyper-connection
+    // exists on all forty layers and PLE on exactly one.
+    std::optional<PleWeights> ple;
+    std::optional<HyperConnectionWeights> attn_hyper_connection;
+    std::optional<HyperConnectionWeights> mlp_hyper_connection;
 };
 
 struct TextWeights {
