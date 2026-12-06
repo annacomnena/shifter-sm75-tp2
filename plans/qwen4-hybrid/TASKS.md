@@ -15,7 +15,7 @@
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | TODO | |
 | QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | TODO | |
 | QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | TODO | |
-| MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，零 Xid；sanitizer 环境不可用） | `REPORTS/MOE-01.md` |
+| MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | TODO | |
 | MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | TODO | |
 | EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | TODO | |
@@ -146,3 +146,36 @@ C=8192 时三项 432.50 MiB/卡。EP2 不自动减半，第一版按最坏 A=8C 
 | 误报 | 正确 | 教训 |
 |---|---|---|
 | "QSA 的 KV 被封顶在 50 MiB @32K" | **660 MiB @32K 单序列 / 1320 MiB @2 slots** | 把 `budget`（可见集合）当成 `cache`（存储量）。**看到形如 `zeros(..., kv_length)` 必须先确认 `kv_length` 来自哪** |
+
+## MOE-01 技术债清偿记录
+
+| 债 | 原状态 | 现状态 |
+|---|---|---|
+| sanitizer | ❌ 记为"环境不可用" | ✅ **可用，17 个配置 memcheck 0 errors**（库在 `cuda-13.0/compute-sanitizer/`，不是 `cuda-13.0/lib/`） |
+| FP32 reference | ❌ 只有 A/B 位精确 | ✅ `tools/qwen4_moe_oracle.py`，与 kernel 差 **2.7e-4**（int8 量化舍入） |
+| E=256 | ❌ 只测 E=16 | ✅ **10/10 位精确** |
+| 性能计时 | ❌ 未测 | ✅ 已测，得出**否定结论**：probe 只跑单 group（1.6 GiB/s 等效带宽），**不能用于吞吐预测** |
+
+### 关键发现：`channel_a8_dot` 不是普通点积
+
+```
+threshold = 6*sqrt(energy/K)
+→ 超过阈值的元素从 int8 点积中剔除，改用 FP32 精确累加（outlier）
+→ 剩余量化 int8 → __dp4a → (accum*scale + sparse) * out_scale
+```
+
+不做这一步的 oracle 偏离 **7 个数量级**（2.4e7 → 2.7e-4）。
+
+### 每 token FLOP 自洽验算（与官方"3B 激活"吻合）
+
+| 模块 | GFLOP/token |
+|---|---|
+| MoE (40层) | 2.01 |
+| GDN (30层) | 2.00 |
+| QSA (10层) | 0.57 |
+| HC (40层) | 0.68 |
+| PLE (1层) | 0.04 |
+| **lm_head** | **1.02** |
+| 合计 | **6.33** |
+
+`6.33/2 = 3.17B` ↔ 官方 3B ✓。**lm_head 占 1/6**，EMB-02 优化有实际价值。
