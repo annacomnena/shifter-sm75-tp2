@@ -13,7 +13,7 @@
 | WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | TODO | |
 | MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | **PASS**（25 项差分对齐官方，抓 3 个静默 bug） | `REPORTS/QT-01.md` |
-| QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | TODO | |
+| QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | **PASS**（真实 codec，确定性位精确，bpw 4.2578/5.2578/8.0078） | `REPORTS/QT-02.md` |
 | QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | TODO | |
 | MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | TODO | |
