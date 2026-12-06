@@ -56,8 +56,8 @@ __global__ __launch_bounds__(256) void write_indexer_kernel(
             const int token = first_token + index;
             if (token < tokens_available) {
                 sum += __bfloat162float(
-                    keys[channel + std::int64_t(kIndexerHeadDim) * (token * kIndexerKVHeads)];
-            );
+                    keys[channel + std::int64_t(kIndexerHeadDim) *
+                                      std::int64_t(token * kIndexerKVHeads)]);
         }
         value[component] = sum / float(kIndexerCompress);
     }
@@ -88,3 +88,5 @@ __global__ __launch_bounds__(256) void write_indexer_kernel(
     }
 }
 }
+
+} // namespace shifter_native::ops::detail::kv

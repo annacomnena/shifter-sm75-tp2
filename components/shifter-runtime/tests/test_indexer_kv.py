@@ -322,6 +322,66 @@ def test_the_kernel_averages_before_transforming():
     assert average_at < transform_at, "the group mean must be taken before the transform"
 
 
+def test_the_kernel_header_balances_its_braces():
+    """A missing closing brace nested every following namespace inside detail::kv.
+
+    The failure was reported as `detail::kv::shifter_native::ops::detail::kv`, which
+    reads like a namespace typo and is actually an unclosed brace. Counting braces
+    finds it immediately; reading the namespace declarations does not, because the
+    opening one is correct.
+    """
+    source = (_KERNELS / "write" / "indexer.cuh").read_text()
+    assert source.count("{") == source.count("}"), (
+        f"unbalanced braces: {source.count('{')} open, {source.count('}')} close"
+    )
+    assert source.rstrip().endswith("} // namespace shifter_native::ops::detail::kv")
+
+
+def test_the_write_entry_point_is_separate_from_the_attention_one():
+    """`launch_paged_write` cannot serve a 128-wide single-head key-only cache."""
+    header = (_KERNELS / "write" / "indexer_write.cuh").read_text()
+    assert "launch_indexer_write" in header
+    # It must not route through the attention instances, none of which fit. The
+    # comments name `launch_paged_write` to explain why it is unusable, so the check
+    # is on the code rather than the text.
+    code = "".join(line for line in header.splitlines(keepends=True)
+                   if not line.lstrip().startswith("//"))
+    assert "PagedWriteInstance" not in code
+    assert "launch_paged_write" not in code
+    assert "launch_indexer_write" in code
+    assert "launch_paged_write" in header, (
+        "the comment explaining why the attention entry point cannot be reused was "
+        "removed; it is the reason this file exists"
+    )
+    # And it must be a .cuh, since it pulls in device code; the attention entry point
+    # stays a plain header because it only declares.
+    attention = (_KERNELS / "write.h").read_text()
+    assert "launch_paged_write" in attention
+    assert (_KERNELS / "write" / "indexer_write.cuh").is_file()
+
+
+def test_the_dispatch_routes_the_indexer_geometry():
+    """The append dispatch must branch on the indexer's head count and width."""
+    dispatch = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" /
+                "kernels" / "cuda" / "kv_cache" / "append" / "dispatch.cu").read_text()
+    assert "kv::kIndexerKVHeads" in dispatch and "kv::kIndexerHeadDim" in dispatch
+    assert "launch_indexer_write" in dispatch
+    # A value plane with an indexer geometry is an error, not a silent write.
+    assert "indexer cache takes keys only" in dispatch
+
+
+def test_the_append_validators_accept_the_indexer():
+    """Both paged and cyclic validators must admit the single-head geometry."""
+    append = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" /
+              "kernels" / "cuda" / "kv_cache" / "append" / "kv_cache_append.cpp").read_text()
+    assert "is_indexer_geometry" in append
+    # The paged validator refuses a value plane on an indexer cache.
+    assert "indexer cache must have no value plane" in append
+    # Both head checks are now conditional rather than absolute.
+    assert append.count("is_indexer_geometry(") >= 2
+    assert append.count("num_kv_heads != kKVHeads") >= 2
+
+
 def test_the_kernel_rejects_a_per_token_layout():
     """The key index is derived from the token index through the ratio, not copied."""
     source = (_KERNELS / "write" / "indexer.cuh").read_text()

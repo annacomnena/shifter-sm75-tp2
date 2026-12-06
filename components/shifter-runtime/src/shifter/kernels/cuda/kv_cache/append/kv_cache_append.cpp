@@ -14,6 +14,12 @@ namespace {
 constexpr std::int32_t kHeadDim       = 128;
 constexpr std::int32_t kKVHeads       = 8;
 constexpr std::int32_t kFullHeadDim   = 256;
+// The indexer's cache: 128-wide, one head, and no value plane. It shares the page
+// record convention with the attention caches because it shares the allocator, but
+// its head count matches neither the paged kv heads (8) nor the full-geometry pair
+// (2 or 4), so a validator written for those two refuses it.
+constexpr std::int32_t kIndexerHeadDim = 128;
+constexpr std::int32_t kIndexerHeads   = 1;
 constexpr const char* kAppendOp       = "kv_cache_append";
 constexpr const char* kPrefixAppendOp = "kv_cache_append_prefix";
 
@@ -119,16 +125,32 @@ void validate_inputs(const Tensor& k, const Tensor& v, const Tensor& positions,
     }
 }
 
+bool is_indexer_geometry(std::int32_t kv_heads, std::int32_t head_dim) {
+    return kv_heads == kIndexerHeads && head_dim == kIndexerHeadDim;
+}
+
 void validate_paged_cache(const PagedKVBatchLayerView& cache,
                           KVCacheAppendPrefixExecutionEnvelope envelope, Device device) {
-    if (cache.storage != KvCacheStorage::BFloat16 || cache.num_kv_heads != kKVHeads ||
+    const bool indexer = is_indexer_geometry(cache.num_kv_heads, cache.head_dim);
+    if (cache.storage != KvCacheStorage::BFloat16 ||
+        (!indexer && cache.num_kv_heads != kKVHeads) ||
         cache.head_dim != kHeadDim || cache.k_pages.records.page_tokens != kPagedKVPageSize ||
         envelope.max_count > static_cast<std::uint32_t>(cache.k_pages.records.page_offsets.ne[0]) *
                                  kPagedKVPageSize) {
         throw std::invalid_argument("kv_cache_append_prefix: invalid paged cache");
     }
-    common::operand::paged_plane(cache.k_pages, DType::BF16, {kHeadDim, kPagedKVPageSize, kKVHeads},
-                                 16, kPrefixAppendOp, "cache K", device);
+    common::operand::paged_plane(cache.k_pages, DType::BF16,
+                                 {kHeadDim, kPagedKVPageSize, cache.num_kv_heads}, 16,
+                                 kPrefixAppendOp, "cache K", device);
+    if (indexer) {
+        // The indexer declares no value plane, so a value plane present here means
+        // the caller passed an attention cache under an indexer geometry.
+        if (cache.v_pages.data()) {
+            throw std::invalid_argument(
+                "kv_cache_append_prefix: indexer cache must have no value plane");
+        }
+        return;
+    }
     common::operand::paged_plane(cache.v_pages, DType::FP16, {kHeadDim, kPagedKVPageSize, kKVHeads},
                                  16, kPrefixAppendOp, "cache V", device);
     common::operand::same_paged_records(cache.k_pages, cache.v_pages, kPrefixAppendOp, "cache K/V");
@@ -140,7 +162,9 @@ void validate_paged_cache(const PagedKVBatchLayerView& cache,
 void validate_cyclic_cache(const CyclicKVCacheLayerView& cache, std::int32_t batch,
                            KVCacheAppendPrefixExecutionEnvelope envelope, Device device) {
     const bool registered_capacity = cache.capacity == 2048 || cache.capacity == 4096;
-    if (cache.num_kv_heads != kKVHeads || cache.head_dim != kHeadDim || !registered_capacity ||
+    if ((!is_indexer_geometry(cache.num_kv_heads, cache.head_dim) &&
+         cache.num_kv_heads != kKVHeads) ||
+        cache.head_dim != kHeadDim || !registered_capacity ||
         cache.padded_capacity < cache.capacity ||
         cache.padded_capacity >
             static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
@@ -148,8 +172,9 @@ void validate_cyclic_cache(const CyclicKVCacheLayerView& cache, std::int32_t bat
         throw std::invalid_argument("kv_cache_append_prefix: invalid cyclic cache");
     }
     const auto padded = static_cast<std::int32_t>(cache.padded_capacity);
-    common::operand::state_field(cache.k, DType::BF16, {kHeadDim, padded, kKVHeads}, 16,
-                                 kPrefixAppendOp, "cache K", device);
+    common::operand::state_field(cache.k, DType::BF16,
+                                 {kHeadDim, padded, cache.num_kv_heads}, 16, kPrefixAppendOp,
+                                 "cache K", device);
     common::operand::state_field(cache.v, DType::FP16, {kHeadDim, padded, kKVHeads}, 16,
                                  kPrefixAppendOp, "cache V", device);
     const auto& offsets = cache.k.records.byte_offsets;

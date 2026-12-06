@@ -3,6 +3,7 @@
 #include "shifter/kernels/cuda/common/host/operands.h"
 #include "shifter/kernels/cuda/kv_cache/append/prefix.cuh"
 #include "shifter/kernels/cuda/kv_cache/kernels/write.h"
+#include "shifter/kernels/cuda/kv_cache/kernels/write/indexer_write.cuh"
 
 namespace shifter_native::ops::detail {
 namespace {
@@ -46,6 +47,19 @@ void kv_cache_append_prefix_dispatch(const Tensor& k, const Tensor& v, const Ten
                                      KVCacheAppendPrefixExecutionEnvelope envelope,
                                      cudaStream_t stream) {
     if (envelope.max_count == 0) return;
+    // The indexer writes compressed keys, one per compression group, and holds no
+    // values. Routing it here rather than into the attention instances is what keeps
+    // a 128-wide single-head cache from being read as an 8-head attention cache.
+    if (cache.num_kv_heads == kv::kIndexerKVHeads && cache.head_dim == kv::kIndexerHeadDim) {
+        if (v.data || cache.v_pages.data())
+            throw std::invalid_argument(
+                "kv_cache_append_prefix: indexer cache takes keys only");
+        PagedKVLayerView single{cache.k_pages, cache.v_pages, cache.k_scale_pages,
+                                cache.v_scale_pages, cache.head_dim, cache.num_kv_heads,
+                                cache.storage};
+        kv::launch_indexer_write(k, positions, single, false, stream);
+        return;
+    }
     if (cache.head_dim == 256) {
         kv::launch_paged_write(kv::PagedWriteInstance::BatchRows256, k, v, positions, counts,
                                table_rows, cache, stream);
