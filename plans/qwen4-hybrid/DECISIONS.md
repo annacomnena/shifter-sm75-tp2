@@ -259,6 +259,22 @@ Y[m,n] = a_m * s_n * I32[m,n] + bias（若有）
 **计划 §8.2 的假设"四路残差流，低秩 256"完全正确。**
 我上一轮基于 5 篇第三方解读未提及而提出的质疑**已撤回**：第三方解读确实遗漏了这项，官方规格有。
 
+### ★ 门控残差（Gated Residual）的实际形状（实测，2026-12-06）
+
+`hc_count=4, hc_lowrank=256` 的**语义不是 4 条独立的 2048 维残差流**，而是：
+
+```
+每个 mixer 前后各一套 HC（attn_ / mlp_），共 40×2 = 80 组，每组 4 张量：
+  hc_norm.weight         (8192,)        # 4 × 2048 拼接后的归一化
+  input_mix_weight_down  (256, 8192)    # 降秩到 256
+  input_mix_weight_up    (8192, 256)    # 升秩回 8192
+  block_inject_weight    (4, 8192)
+全局 hyper_connection_mixer：hc_norm(8192,) / down(256,8192) / up(8192,256)
+```
+
+**每层多 4 次小 GEMM（2 down + 2 up），40 层共 160 次。**
+这部分权重只有 0.64 GiB，但**算子数量与延迟不可忽略**。
+
 ### LM 输出与 MTP
 
 | 项 | 值 |
@@ -370,3 +386,119 @@ EP2 每卡 128 个完整 expert：
 **低比特是必需条件，不是优化项。**
 官方 FP8 可作为"先跑通"的中间态（余 5 GiB 够 KV/state/workspace 的最小配置），
 但要支持 32K 以上上下文与多 slot，必须走到 W4/W5。
+
+---
+
+## D-015 实测权重清单（64,361 个张量）
+
+来源：**[用户实测]** `tools/qwen4_inventory.py`
+
+```
+33 个 safetensors / 64,361 tensors / 60,156,564,986 B = 56.03 GiB
+```
+
+| 类别 | GiB | dtype |
+|---|---|---|
+| routed_experts | **30.01** | F8_E4M3 + F32 scale_inv |
+| ple | **19.11** | F8_E4M3(128 shard) + BF16(7) + I64(3) |
+| gdn | 1.88 | BF16 |
+| lm_head | 0.95 | BF16 |
+| embed_tokens | 0.95 | BF16 |
+| vision | 0.83 | BF16 |
+| mtp_experts | 0.75 | F8_E4M3 |
+| hyper_connection | 0.64 | BF16 |
+| qsa | 0.53 | BF16 |
+| shared_expert | 0.23 | BF16 |
+| router_gate | 0.04 | BF16 |
+| mtp_other | 0.10 | BF16 |
+
+**FP8 block scale 布局**：routed expert `gate_proj` 是 `(512,2048) F8_E4M3` + `(4,16) F32 scale_inv`，
+`down_proj` 是 `(2048,512)` + `(16,4)`。即 **128×128 分块，每块一个 F32 scale**，与 `weight_block_size: [128,128]` 一致。
+
+---
+
+## D-016 QSA q_proj 是 8192 行（含 sigmoid 输出门）
+
+来源：**[用户实测]** 张量 shape
+
+```
+q_proj  (8192, 2048)   ← 16 heads × D256 × 2，其中 2 = query 路 + gate 路
+k_proj  ( 512, 2048)   ← 2 heads × D256
+v_proj  ( 512, 2048)
+o_proj  (2048, 4096)   ← 输入是 16 heads × D256 = 4096
+```
+
+对应 `output_gate_type: "sigmoid"`：Q 侧同时产出 query 与 gate，gate 做 sigmoid 后乘到 attention 输出。
+
+**计划 §1.2 与 §5.2 都按 4096 计算，必须修正为 8192。**
+TP2 分片时 q_proj 按 head 切（每卡 8 heads → 4096 行），但 **gate 路必须与 query 路同 head 同卡**，否则 sigmoid 无法配对。
+
+---
+
+## D-017 GDN 投影分解
+
+来源：**[用户实测]** 张量 shape
+
+```
+in_proj_qkv (8192, 2048) = q(16×128=2048) + k(16×128=2048) + v(32×128=4096)
+in_proj_z   (4096, 2048) = 32 × 128        # value 门控
+out_proj    (2048, 4096) = 32 × 128        # 注意输入是 4096（V 侧）
+in_proj_a/b (  32, 2048) # 每 head 一个标量
+A_log, dt_bias (32,)
+conv1d      (8192, 1, 4)
+```
+
+V heads 32 / QK heads 16 不对称。**out_proj 的 K 维是 4096（V 侧），不是 8192**，
+与 27B 的 Qwen3.5 GDN 不同，f16 MMA 改动的 warp 划分需重算。
+
+---
+
+## D-018 PLE 真实结构（修正 D-004）
+
+来源：**[用户实测]** 张量 shape + 元数据
+
+```
+ngram_heads_offsets     16 项 [0, 10000019, 20000098, 30000201, ...]
+ngram_heads_vocab_sizes 16 项 [10000019, 10000079, 10000103, ...]  # 各 ≈10M，不等长
+shards                  128 × (1250028, 128) F8_E4M3
+总行                    1250028 × 128 = 160,003,584
+验算                    160,003,584 × 128 = 20.48B  ✅
+weight_scale            (1,) BF16 = 0.95703125   # 单张量全局 scale
+layer_multipliers       (3,) I64
+key_proj (8192,2048)  value_proj (2048,2048)  conv1d (8192,1,4)
+norm_query/norm_key/norm_conv (8192,)
+```
+
+**PLE 不是"单表 10M × 2048"，而是：16 个 head，各一个独立词表（≈10M 条），每条约 128 维。**
+`ple_embed_dim=2048` 是**输出维度**（经 key_proj / value_proj 映射后）。
+128 个 shard 按行方向切的是"16 head × ~10M 行"的拼接表。
+
+**遗留硬矛盾**：`config.json` 的 `heads_per_ngram = 8`，但张量实测是 **16 个 head**。
+需参考实现（`encoding_qwen4.py` / `qwen4_detector.py`）确认；很可能是 8 heads × 2（bigram + trigram）或 bigram/trigram 各 8 head 的拼接。
+
+**PLE 是 FP8，不是 BF16**（计划 §8.3 假设 BF16 → 实为 19.11 GiB FP8，BF16 会是 38.2 GiB）。
+CPU 侧 offload 需 E4M3 解包能力。
+
+---
+
+## D-019 EP2 每卡容量（实测数据，最终）
+
+来源：**[用户实测]** 清单算术
+
+```
+routed 全量 FP8 = 30.01 GiB → 128/256 = 15.00 GiB/卡
+非 routed 非 PLE = 5.22 GiB → 均分 2.61 GiB/卡
+```
+
+| routed 精度 | routed/卡 | 合计 | 22 GiB 余 |
+|---|---|---|---|
+| BF16 | 30.01 | 32.62 | **−10.62（不可能）** |
+| **FP8（官方）** | 15.00 | 17.61 | **+4.39（紧）** |
+| W5 | 9.37 | 11.98 | +10.02 |
+| **W4/W5 4.58 bpw** | **8.58** | **11.19** | **+10.81** |
+| W4 4.0 bpw | 7.50 | 10.11 | +11.89 |
+| W3.5 | 6.56 | 9.17 | +12.83 |
+
+自洽：`16.1e9 × 1 byte = 14.99 GiB` = 实测 FP8/卡 15.00 ✅
+
+**PLE 19.11 GiB 必须在 CPU/SSD，任何 GPU 方案都放不下。**

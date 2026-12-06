@@ -8,7 +8,7 @@
 
 | ID | 工作项 | 依赖 | 状态 | commit / 报告 |
 |---|---|---|---|---|
-| Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（真实 config.json 已逐字段锁定） | `REPORTS/Q4-00.md` |
+| Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（config + 64,361 张量清单锁定；1 项遗留矛盾见下） | `REPORTS/Q4-00.md` |
 | BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
 | WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | TODO | |
 | MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |
@@ -98,3 +98,21 @@ Shared expert 侧 `operands.cpp:58-66`：INT8 channel **已是 `valid_linear_pol
 
 MoE workspace 参考（`groupwise_int/workspace.h`）：H2048/I512 下 55,360 B/token = 54.0625 KiB/token；
 C=8192 时三项 432.50 MiB/卡。EP2 不自动减半，第一版按最坏 A=8C 分配。
+
+## Q4-00 遗留硬矛盾（需参考实现确认）
+
+`config.json` 的 `heads_per_ngram = 8`，但权重实测 **16 个 head**
+（`ngram_heads_offsets` / `ngram_heads_vocab_sizes` 各 16 项）。
+可能是 8 heads × 2（bigram/trigram 各一套），或 PLE 与 MTP 各有 8。
+
+**解法**：读 `encoding_qwen4.py` / `qwen4_detector.py`（已随权重下载）。
+
+## Q4-00 对计划的结构性修正（Q4-01 前必须吸收）
+
+| 编号 | 内容 | 影响任务 |
+|---|---|---|
+| **C-01** | QSA `q_proj` 是 **8192** 行（16 heads × D256 × 2，含 sigmoid gate） | Q4-02、TP 分片、GEMM tile |
+| **C-02** | HC 是 **8192 维拼接 + rank-256 瓶颈**，每层 2 套 × 4 张量 = 80 组 | Q4-01、§8.2 |
+| **C-03** | PLE 是 **16 head × 独立 ~10M 词表 × 128 维**，128 shard | PLE-01/02/03 |
+| **C-05** | PLE 是 **FP8**（19.11 GiB），不是 BF16（38.2 GiB） | PLE-01、CPU offload |
+| **C-04** | FP8 只量化 routed experts，其余 BF16 | QT-01/02 简化 |
