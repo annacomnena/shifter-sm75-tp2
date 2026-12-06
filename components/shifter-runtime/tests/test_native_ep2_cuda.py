@@ -11,9 +11,11 @@ Three layers are covered, and keeping them separate is deliberate:
     wrong* output when violated: residual order, shared-expert placement,
     global-versus-local top-k, and coefficient renormalisation.
 
-Scope note: the probe supplies two same-device buffers as the local and peer
-slots, so the peer bytes do not cross NVLink. The kernel and handshake are
-genuine; the transport is not, and the report says so.
+Two modes are covered. `sum_contributions` uses two same-device buffers, which
+exercises the kernel, handshake and validation without transport. `sum_p2p` runs
+both devices concurrently from separate host threads with cross-mapped slots and
+counters, which is the real NVLink path and the only way to exercise the
+handshake that can deadlock it.
 """
 
 import importlib.util
@@ -258,3 +260,54 @@ def test_coefficients_not_renormalised_after_subset(reference):
         for t in range(routes.tokens)
     ])
     assert not np.allclose(local_sums, 1.0), "local subsets must not each sum to one"
+
+
+# ---------------------------------------------------------------- real transport
+
+
+@pytest.mark.parametrize("tokens", [1, 2, 8, 17, 32])
+def test_real_p2p_matches_both_ranks(probe, tokens):
+    """Cross-device reduce must agree on both ranks and match the arithmetic.
+
+    This is the transport test the same-device mode cannot give: two devices, two
+    host threads, peer-mapped slots and counters. Both ranks must be in flight
+    together, because the handshake waits on the peer's counter and a sequential
+    submission would spin rather than fail.
+
+    Both ranks must produce the identical result, and that result must equal the
+    elementwise sum. Disagreement between ranks would mean the buffer exchange is
+    asymmetric, which is worse than a uniform error.
+    """
+    if not probe.peer_available():
+        pytest.skip("NVLink peer access unavailable")
+    rng = np.random.default_rng(9100 + tokens)
+    local0 = rng.normal(size=(tokens, HIDDEN)).astype(np.float32)
+    local1 = rng.normal(size=(tokens, HIDDEN)).astype(np.float32)
+    out0, out1 = probe.sum_p2p(local0, local1, HIDDEN, tokens)
+    rank0 = np.asarray(out0).reshape(tokens, HIDDEN)
+    rank1 = np.asarray(out1).reshape(tokens, HIDDEN)
+    expected = local0 + local1
+    np.testing.assert_array_equal(rank0, expected)
+    np.testing.assert_array_equal(rank1, expected)
+    np.testing.assert_array_equal(rank0, rank1)
+
+
+def test_real_p2p_repeated_handshake_does_not_drift(probe):
+    """Repeated reduces must keep advancing the sequence counters.
+
+    Each call bumps the ping-pong counter. If the counter advance were wrong, the
+    second call would either block forever or return stale bytes; both are caught
+    by comparing against a recomputed reference rather than reusing the first
+    result.
+    """
+    if not probe.peer_available():
+        pytest.skip("NVLink peer access unavailable")
+    tokens = 4
+    for iteration in range(3):
+        rng = np.random.default_rng(9200 + iteration)
+        local0 = rng.normal(size=(tokens, HIDDEN)).astype(np.float32)
+        local1 = rng.normal(size=(tokens, HIDDEN)).astype(np.float32)
+        out0, out1 = probe.sum_p2p(local0, local1, HIDDEN, tokens)
+        expected = local0 + local1
+        np.testing.assert_array_equal(np.asarray(out0).reshape(tokens, HIDDEN), expected)
+        np.testing.assert_array_equal(np.asarray(out1).reshape(tokens, HIDDEN), expected)
