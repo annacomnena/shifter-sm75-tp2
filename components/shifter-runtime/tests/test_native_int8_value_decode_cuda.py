@@ -12,13 +12,18 @@ native = pytest.importorskip('shifter._cuda')
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required')
 
 
-def test_int8_codes_scales_and_softmax_reference_identities(tmp_path, quant_cuda_include):
+def test_int8_codes_scales_and_softmax_reference_identities(
+        tmp_path, quant_cuda_include, native_lib_dir):
     pytest.importorskip('pybind11')
     from torch.utils.cpp_extension import CUDA_HOME
     if CUDA_HOME is None:
         pytest.skip('CUDA compiler required')
     root = Path(__file__).resolve().parents[1]
-    library = Path(native.__file__).parent
+    # `Path(native.__file__).parent` is the extension module's directory, which is
+    # one level above the libraries that actually live under cuda/lib, so the probe
+    # fails to link. The fixture resolves the real location and skips rather than
+    # erroring when the build is absent.
+    library = native_lib_dir
     major, minor = torch.cuda.get_device_capability()
     output = tmp_path / ('_int8_value_decode_probe' + sysconfig.get_config_var('EXT_SUFFIX'))
     includes = subprocess.check_output([sys.executable, '-m', 'pybind11', '--includes'], text=True).split()
