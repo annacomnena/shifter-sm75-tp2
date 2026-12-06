@@ -24,7 +24,7 @@
 | EP-04 | 可选 trace-balanced EP / Hybrid | EP-03, Q4-04 | TODO | |
 | Q4-01 | Qwen4 Recipe + loader + HC | Q4-00, QT-03 | **PASS**（28 项；HC 与官方 1.4e-7；5 变体全检出；Recipe 6 region 中 4 复用） | `REPORTS/Q4-01.md` |
 | EMB-01 | Token Embedding GPU baseline + CPU Gather | Q4-01, WP-01 | TODO | |
-| EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | TODO | |
+| EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | **PASS**（22 项；head 是 BF16 非 int8；vocab 无 padding；采样跨 rank 共享归一化） | `REPORTS/EMB-02.md` |
 | PLE-01 | 官方 N-gram hash 与行布局 reference | Q4-00 | **PASS**（23/23 差分通过，抓 2 个静默 bug） | `REPORTS/PLE-01.md` |
 | PLE-02 | CPU 一份表、RAM/mmap + 同步 Gather | PLE-01, WP-01 | **PASS**（26 项；row 与 golden 逐位同；每 position 恒定跨 11 文件；分散 125µs） | `REPORTS/PLE-02.md` |
 | PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | **PASS**（19 项；gather 125.5→38.3µs；预取 1.8×；cache 局部性 0.00/0.0017 判否） | `REPORTS/PLE-03.md` |
