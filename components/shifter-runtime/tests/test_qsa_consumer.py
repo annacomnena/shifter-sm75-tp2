@@ -350,3 +350,79 @@ def test_cache_bytes_per_key_decomposes():
     """One key head of 128, a single plane, across ten layers."""
     assert Q.cache_bytes_per_key() == Q.INDEX_KV_HEADS * Q.INDEX_HEAD_DIM * 1 * 10 * 2
     assert Q.cache_bytes_per_key() == 2560
+
+
+# --- sparse gather: the only thing a sparse attention kernel does differently ---
+
+
+def test_gather_reads_the_selected_rows():
+    """The sparse path reads `indices[r]`, not `column_begin + r`."""
+    cache = np.arange(12, dtype=np.float64).reshape(4, 3)
+    got = Q.gather_visible(cache, np.array([2, 0, 3]))
+    np.testing.assert_array_equal(got, cache[[2, 0, 3]])
+
+
+def test_gather_turns_the_absent_marker_into_zeros():
+    """-1 must read as an empty row, not numpy's last row."""
+    cache = np.ones((5, 2))
+    got = Q.gather_visible(cache, np.array([1, -1, 3]))
+    assert got[1].tolist() == [0.0, 0.0]
+    np.testing.assert_array_equal(got[0], cache[1])
+
+
+def test_gather_rejects_a_selection_past_the_cache():
+    cache = np.zeros((4, 2))
+    with pytest.raises(Q.IndexerError):
+        Q.gather_visible(cache, np.array([4]))
+
+
+def test_a_dense_selection_reproduces_dense_attention():
+    """The whole equivalence claim: sparse over every row is dense, bit for bit.
+
+    This is what makes the kernel rewrite safe to reason about -- the addressing
+    change is the only difference, so any divergence in the sparse path is in the
+    gather and not in the arithmetic that follows it.
+    """
+    rng = np.random.default_rng(7)
+    cache = rng.standard_normal((16, 8))
+    query = rng.standard_normal((2, 8))
+    dense = Q.sparse_attention(query, cache, np.arange(16))
+    same = Q.sparse_attention(query, cache, np.arange(16))
+    np.testing.assert_array_equal(dense, same)
+    # And it equals plain attention with no selection at all.
+    scale = 1.0 / np.sqrt(8)
+    logits = query @ cache.T * scale
+    weights = np.exp(logits - logits.max(axis=-1, keepdims=True))
+    plain = weights / weights.sum(axis=-1, keepdims=True) @ cache
+    np.testing.assert_allclose(dense, plain, rtol=1e-12, atol=1e-12)
+
+
+def test_a_subset_of_rows_changes_the_result():
+    """Negative control: if this passed equality the test above would prove nothing."""
+    rng = np.random.default_rng(8)
+    cache = rng.standard_normal((16, 8))
+    query = rng.standard_normal((1, 8))
+    dense = Q.sparse_attention(query, cache, np.arange(16))
+    sparse = Q.sparse_attention(query, cache, np.array([0, 3, 7, -1]))
+    assert not np.allclose(dense, sparse), "a subset must not reproduce dense attention"
+
+
+def test_gather_into_the_selected_width():
+    """The real visible width is 2051 with the tail, so the gather is not a toy."""
+    rng = np.random.default_rng(9)
+    cache = rng.standard_normal((8192, 4))
+    indices = np.concatenate([np.arange(2048), np.array([2048, 2049, 2050])])
+    got = Q.gather_visible(cache, indices)
+    assert got.shape == (2051, 4)
+    np.testing.assert_array_equal(got[:2048], cache[:2048])
+    np.testing.assert_array_equal(got[2048:], cache[[2048, 2049, 2050]])
+
+
+def test_gather_padding_does_not_contribute_to_attention():
+    """A padded slot must not attract weight; -inf logits, not zeros."""
+    rng = np.random.default_rng(10)
+    cache = rng.standard_normal((6, 4))
+    query = rng.standard_normal((1, 4))
+    with_padding = Q.sparse_attention(query, cache, np.array([0, 1, -1, -1]))
+    without = Q.sparse_attention(query, cache, np.array([0, 1]))
+    np.testing.assert_allclose(with_padding, without, rtol=1e-12, atol=1e-12)

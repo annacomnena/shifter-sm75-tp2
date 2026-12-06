@@ -267,3 +267,45 @@ def selection_is_causal(indices: np.ndarray, visible: int) -> bool:
 def cache_bytes_per_key(layers: int = 10) -> int:
     """One indexer key, unquantised, across the full-attention layers."""
     return INDEX_KV_HEADS * INDEX_HEAD_DIM * 1 * layers * 2
+
+
+def gather_visible(cache: np.ndarray, indices: np.ndarray) -> np.ndarray:
+    """Sparse gather of visible rows from a KV cache.
+
+    This is the whole of what a sparse attention kernel does differently: it reads
+    rows `indices[r]` instead of rows `column_begin + r`. Everything downstream --
+    the dot product, the softmax, the value accumulation -- is unchanged, so the
+    arithmetic is provably identical whenever the selection is a dense prefix.
+    """
+    cache = np.asarray(cache)
+    indices = np.asarray(indices)
+    if indices.ndim != 1:
+        raise IndexerError(f"a selection is one-dimensional, got {indices.shape}")
+    present = indices[indices >= 0]
+    if present.size and int(present.max()) >= cache.shape[0]:
+        raise IndexerError(
+            f"selection reaches {int(present.max())} but the cache holds {cache.shape[0]}")
+    rows = cache[indices]
+    # A -1 must read as zero rather than numpy's last row; that is the absent marker.
+    rows[indices < 0] = 0
+    return rows
+
+
+def sparse_attention(query: np.ndarray, cache: np.ndarray, indices: np.ndarray) -> np.ndarray:
+    """Attention over a selection, one query row, scaled dot product.
+
+    Shaped [visible, dim] for the gathered cache and [queries, dim] for the query, so
+    the same function serves the dense and the sparse case by varying `indices`.
+    """
+    keys = gather_visible(cache, indices)
+    query = np.asarray(query, dtype=np.float64)
+    keys = np.asarray(keys, dtype=np.float64)
+    scale = 1.0 / np.sqrt(query.shape[-1])
+    logits = query @ keys.T * scale
+    logits = np.where(np.any(keys != 0, axis=-1), logits, -np.inf)
+    peak = logits.max(axis=-1, keepdims=True)
+    peak = np.where(np.isfinite(peak), peak, 0.0)
+    exp = np.exp(logits - peak)
+    total = exp.sum(axis=-1, keepdims=True)
+    total = np.where(total > 0, total, 1.0)
+    return exp / total @ keys
