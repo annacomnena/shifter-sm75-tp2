@@ -27,7 +27,7 @@
 | EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | TODO | |
 | PLE-01 | 官方 N-gram hash 与行布局 reference | Q4-00 | **PASS**（23/23 差分通过，抓 2 个静默 bug） | `REPORTS/PLE-01.md` |
 | PLE-02 | CPU 一份表、RAM/mmap + 同步 Gather | PLE-01, WP-01 | **PASS**（26 项；row 与 golden 逐位同；每 position 恒定跨 11 文件；分散 125µs） | `REPORTS/PLE-02.md` |
-| PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | TODO | |
+| PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | **PASS**（19 项；gather 125.5→38.3µs；预取 1.8×；cache 局部性 0.00/0.0017 判否） | `REPORTS/PLE-03.md` |
 | Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | **PASS**（28 项；官方 5.4e-7；跨 chunk/逐 token 位精确 0.0；prefix 尾部九列） | `REPORTS/Q4-02.md` |
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | TODO | |
 | Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | TODO | |

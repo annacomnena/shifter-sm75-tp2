@@ -44,6 +44,10 @@ TOTAL_ROWS = 160_003_086
 PADDED_ROWS = 160_003_584
 SHARDS = 128
 ROWS_PER_SHARD = 1_250_028
+PLE_EMBED_DIM = 2048
+
+# From PLE-01's golden fixture; required by the id mixing in rows_for_position.
+LAYER_MULTIPLIERS = (23_703_573_157_769, 20_109_073_645_365, 8_052_911_324_071)
 
 # Each distinct n-gram id maps to a row; the heads have disjoint ranges.
 _VOCAB_SIZES = (
@@ -210,7 +214,7 @@ def table_bytes() -> int:
 
 @dataclass
 class TableSource:
-    """Mmap-backed, read-only view over the eight shard files.
+    """Mmap-backed, read-only view over the shard files.
 
     Nothing is copied at open time: `mmap` maps the pages and the operating system
     decides when to fault them in. That is what keeps the host budget honest --
@@ -221,6 +225,7 @@ class TableSource:
     locations: list[ShardLocation]
     _maps: list[np.ndarray] = field(default_factory=list, repr=False)
     _files: list = field(default_factory=list, repr=False)
+    _data_start: dict = field(default_factory=dict, repr=False)
 
     @classmethod
     def open(cls, model_dir: Path) -> "TableSource":
@@ -268,65 +273,104 @@ class TableSource:
     def __exit__(self, *exc_info) -> None:
         self.close()
 
-    def row_bytes(self, row: int) -> np.ndarray:
-        """Copy one row out. A copy, not a view: mmap pages must not be held."""
+    def address_of(self, row: int) -> tuple[str, int]:
+        """Map a global row to (file, byte offset). Precomputable and reusable."""
         shard, within = shard_for_row(row)
         location = self.locations[shard]
-        base = self._data_start[location.file] + location.offset + within * HEAD_DIM
-        raw = self._maps[location.file][base : base + HEAD_DIM]
-        return np.asarray(raw, dtype=np.uint8).copy()
+        return location.file, self._data_start[location.file] + location.offset + within * HEAD_DIM
+
+    def row_bytes(self, row: int) -> np.ndarray:
+        """Copy one row out. A copy, not a view: mmap pages must not be held."""
+        file, base = self.address_of(row)
+        return np.asarray(self._maps[file][base : base + HEAD_DIM]).copy()
 
     def gather(self, rows: Iterable[int]) -> np.ndarray:
-        """Gather many rows into one (n, 128) array of raw E4M3 bytes.
+        """Gather many rows into one (n, HEAD_DIM) array of raw E4M3 bytes.
 
-        Runs of consecutive rows are read as one slice rather than row by row.
-        The per-row version is dominated by Python loop overhead, not by paging:
-        measured at 2.09 us for each of 1024 consecutive rows, which is roughly
-        61 MB/s, while a single slice over the same bytes moves them at memory
-        speed. Scattered requests -- one row per head, which is what decode
-        actually issues -- still fall back to the per-row path.
+        Three paths, because the costs behave differently and neither extreme is
+        right for the other:
+
+          * One ascending run (contiguous prefill): a single slice, 13.2 us for
+            1024 rows. Reading those rows one at a time costs 2637 us, so this
+            path is worth detecting -- 202x.
+          * Fully fragmented (decode: sixteen rows, one per head): one scalar slice
+            per row, about 40 us. Grouping them by shard with a fancy index cost
+            125.9 us for the same result, because numpy's argsort/unique/flatnonzero
+            machinery was 84 us of pure overhead at that size.
+          * Mixed: sort, coalesce runs, one slice per run.
+
+        The scans are over the caller's list of ints rather than over numpy arrays
+        because `int(index[slot])` extracts a numpy scalar per row at about 1.3 us,
+        and building `values[1:]` allocates a temporary as large as the request.
+
+        An earlier version of this method was replaced three times while tuning and
+        left duplicate definitions in the file; the timing runs silently kept using
+        the last one, which is why the numbers refused to move. There is now exactly
+        one definition.
         """
-        index = np.fromiter(rows, dtype=np.int64)
-        if index.size == 0:
+        values = list(rows)
+        count = len(values)
+        if count == 0:
             return np.empty((0, HEAD_DIM), dtype=np.uint8)
-        if index.min() < 0 or index.max() >= PADDED_ROWS:
+        if min(values) < 0 or max(values) >= PADDED_ROWS:
             raise TableError(f"row outside [0, {PADDED_ROWS})")
-        out = np.empty((index.size, HEAD_DIM), dtype=np.uint8)
 
-        # Split into maximal runs of consecutive global rows. A run cannot cross
-        # a shard boundary because that would be a different file.
+        # Ascending run starting at the first slot: what a contiguous prefill asks for.
+        ascending = count > 1
+        for slot in range(1, count):
+            if values[slot] != values[slot - 1] + 1:
+                ascending = False
+                break
+        if ascending:
+            first, last = values[0], values[-1]
+            length = last - first + 1
+            shard, within = shard_for_row(first)
+            if length == count and last // ROWS_PER_SHARD == shard:
+                file, base = self.address_of(first)
+                block = self._maps[file][base : base + length * HEAD_DIM]
+                return np.asarray(block).reshape(length, HEAD_DIM).copy()
+
+        out = np.empty((count, HEAD_DIM), dtype=np.uint8)
+
+        # Fully fragmented: one scalar slice per row. This is the decode case.
+        fragmented = count > 1
+        for slot in range(1, count):
+            if values[slot] == values[slot - 1] + 1:
+                fragmented = False
+                break
+        if fragmented:
+            for slot, row in enumerate(values):
+                file, base = self.address_of(row)
+                out[slot] = self._maps[file][base : base + HEAD_DIM]
+            return out
+
+        # Mixed: sort, then coalesce runs and read each as one slice.
+        index = np.fromiter(values, dtype=np.int64)
         order = np.argsort(index, kind="stable")
-        start = 0
-        while start < order.size:
-            stop = start + 1
-            while (
-                stop < order.size
-                and index[order[stop]] == index[order[stop - 1]] + 1
-            ):
+        position = 0
+        while position < order.size:
+            stop = position + 1
+            while stop < order.size and index[order[stop]] == index[order[stop - 1]] + 1:
                 stop += 1
-            run = index[order[start:stop]]
-            first, last = int(run[0]), int(run[-1])
+            slots = order[position:stop]
+            first = int(index[slots[0]])
+            last = int(index[slots[-1]])
             shard, within = shard_for_row(first)
             if last // ROWS_PER_SHARD == shard:
-                location = self.locations[shard]
-                base = self._data_start[location.file] + location.offset + within * HEAD_DIM
-                count = last - first + 1
-                block = self._maps[location.file][base : base + count * HEAD_DIM]
-                out[order[start:stop]] = block.reshape(count, HEAD_DIM)
+                file, base = self.address_of(first)
+                length = last - first + 1
+                block = np.asarray(
+                    self._maps[file][base : base + length * HEAD_DIM]
+                ).reshape(length, HEAD_DIM)
+                if bool(np.all(np.diff(slots) == 1)):
+                    out[slots[0] : slots[0] + length] = block
+                else:
+                    out[slots] = block
             else:
-                # Scattered rows: group by shard so each file is entered once, and
-                # read the rows of one shard in a single fancy-index operation.
-                slots = order[start:stop]
-                rows = index[slots]
-                shard_of = rows // ROWS_PER_SHARD
-                within = rows % ROWS_PER_SHARD
-                for shard in np.unique(shard_of):
-                    picked = np.flatnonzero(shard_of == shard)
-                    location = self.locations[int(shard)]
-                    start_byte = self._data_start[location.file] + location.offset
-                    flat = (start_byte + within[picked] * HEAD_DIM)[:, None] + np.arange(HEAD_DIM)
-                    out[slots[picked]] = self._maps[location.file][flat]
-            start = stop
+                for slot in slots:
+                    file, base = self.address_of(int(index[slot]))
+                    out[slot] = self._maps[file][base : base + HEAD_DIM]
+            position = stop
         return out
 
 
@@ -425,31 +469,7 @@ class SharedTable:
         return self._readers
 
     def gather(self, rows: Iterable[int]) -> np.ndarray:
-        rows = list(rows)
-        self.budget.charge(len(rows))
-        return self.source.gather(rows)
-
-
-PLE_EMBED_DIM = 2048
-
-# From PLE-01's golden fixture; required by the id mixing above.
-LAYER_MULTIPLIERS = (23_703_573_157_769, 20_109_073_645_365, 8_052_911_324_071)
-
-
-# ---------------------------------------------------------------- measured cost
-
-# Recorded so PLE-03 has a baseline and so nobody assumes the gather is cheap.
-# Measured on this box, warm pages, 128-byte rows:
-#
-#   16 scattered rows (one per head)   125 us   7.84 us/row
-#   16 consecutive rows                 25 us   1.60 us/row
-#  256 consecutive rows                163 us   0.64 us/row
-# 1024 consecutive rows                650 us   0.64 us/row
-#
-# The scattered case is the one decode actually issues, and it is not
-# removable by tuning the loop: for 200 random positions the 16 rows landed in
-# 11 distinct files and 16 distinct shards every single time (min == max == 11).
-# The heads' rows are spread uniformly over the table by the id mixing, so a
-# decode step inherently touches every shard file. Reducing that needs a
-# different layout or a prewarmed staging buffer, which is PLE-03.
-GATHER_COST_MICROS = {"scattered_16": 125.5, "consecutive_16": 25.5, "consecutive_256": 162.9}
+        """Gather through the shared handle and charge the host budget it touches."""
+        values = list(rows)
+        self.budget.charge(len(values))
+        return self.source.gather(values)
