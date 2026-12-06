@@ -173,6 +173,50 @@ TextConfig text(const Json& value, bool mtp) {
         }
         out.ffn = DenseConfig{dimension(value, "intermediate_size")};
     }
+    // Both stages are optional members, so their absence is checked rather than
+    // assumed: a Qwen3.5 config has no such keys and must leave them empty instead of
+    // parsing a zero width, which would later divide by a zero head count.
+    if (value.contains("ple_layer_ids")) {
+        if (!value.at("ple_layer_ids").is_array() ||
+            value.at("ple_layer_ids").empty()) {
+            throw ArtifactError("ple_layer_ids must be a non-empty array");
+        }
+        PleConfig ple;
+        ple.embed_dim       = dimension(value, "ple_embed_dim");
+        ple.conv_kernel     = dimension(value, "ple_conv_kernel_size");
+        ple.ngram_size      = dimension(value, "ngram_size");
+        ple.heads_per_ngram = dimension(value, "heads_per_ngram");
+        if (ple.ngram_size < 2 || ple.heads_per_ngram == 0 || ple.conv_kernel == 0) {
+            throw ArtifactError("PLE geometry must be positive and ngram_size at least two");
+        }
+        const auto heads = ple.ngram_heads();
+        if (heads == 0 || ple.embed_dim % heads != 0) {
+            throw ArtifactError("ple_embed_dim must divide by the n-gram head count");
+        }
+        for (const auto& entry : value.at("ple_layer_ids")) {
+            const auto id = dimension(entry, "ple_layer_ids[]");
+            // One-indexed, and validated here rather than silently converted: the
+            // checkpoint stores the ids in this form and its own validator refuses
+            // anything outside [1, num_hidden_layers] or off a linear_attention layer.
+            if (id < 1 || id > out.num_hidden_layers) {
+                throw ArtifactError("ple_layer_ids must be one-indexed within the layer count");
+            }
+            if (out.layer_types.at(id - 1) != MixerKind::LinearAttention) {
+                throw ArtifactError("PLE is only supported on linear_attention layers");
+            }
+            ple.layer_ids.push_back(id);
+        }
+        out.ple = ple;
+    }
+    if (value.contains("hc_count")) {
+        HyperConnectionConfig hc;
+        hc.count   = dimension(value, "hc_count");
+        hc.lowrank = dimension(value, "hc_lowrank");
+        if (hc.count < 2 || hc.lowrank == 0) {
+            throw ArtifactError("hc_count must be at least two and hc_lowrank positive");
+        }
+        out.hyper_connection = hc;
+    }
     return out;
 }
 

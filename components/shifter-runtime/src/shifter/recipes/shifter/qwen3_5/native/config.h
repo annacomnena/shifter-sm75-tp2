@@ -72,6 +72,38 @@ struct MoeConfig {
     std::uint32_t shared_expert_intermediate_size = 0;
 };
 
+// The n-gram PLE block's geometry, read from the text config.
+//
+// `layer_ids` is one-indexed in the checkpoint's own JSON -- the configuration class
+// validates ids in [1, num_hidden_layers] and refuses anything but linear_attention --
+// so it is kept in that form here and converted at the single point that indexes layers.
+// Converting early would put PLE on the wrong layer while every tensor name still
+// matched, which is the failure this field's comment exists to prevent.
+struct PleConfig {
+    std::vector<std::uint32_t> layer_ids;
+    std::uint32_t embed_dim    = 0;
+    std::uint32_t conv_kernel  = 0;
+    std::uint32_t ngram_size   = 0;
+    std::uint32_t heads_per_ngram = 0;
+
+    [[nodiscard]] std::uint32_t ngram_heads() const noexcept {
+        return (ngram_size - 1) * heads_per_ngram;
+    }
+    [[nodiscard]] std::uint32_t head_dim() const noexcept {
+        return embed_dim / ngram_heads();
+    }
+    [[nodiscard]] std::uint32_t state_length() const noexcept {
+        return (conv_kernel - 1) * ngram_size;
+    }
+};
+
+// The hyper-connection's geometry. `count` is the number of residual streams and
+// `lowrank` the bottleneck width of each mix, so the mixed width is count * hidden.
+struct HyperConnectionConfig {
+    std::uint32_t count   = 0;
+    std::uint32_t lowrank = 0;
+};
+
 struct TextConfig {
     Architecture architecture             = Architecture::Qwen3_5;
     std::uint32_t hidden_size             = 0;
@@ -88,6 +120,10 @@ struct TextConfig {
     std::optional<RopeConfig> rope_parameters;
     std::optional<GdnConfig> gdn;
     std::variant<DenseConfig, MoeConfig> ffn;
+    // Qwen4's two extra stages. Both are absent on Qwen3.5, where the JSON has no such
+    // members at all, so these stay empty rather than defaulting to a guessed width.
+    std::optional<PleConfig> ple;
+    std::optional<HyperConnectionConfig> hyper_connection;
 };
 
 struct DFlash2Config {

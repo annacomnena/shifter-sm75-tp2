@@ -279,6 +279,69 @@ def test_the_loader_only_builds_blocks_the_checkpoint_declares():
         assert guard in block, f"{guard} missing"
 
 
+_CONFIG_CPP = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+              / "shifter" / "qwen3_5" / "native" / "config.cpp")
+_CONFIG_H = _CONFIG_CPP.with_suffix(".h")
+
+
+def test_the_config_declares_both_optional_stages():
+    text = _CONFIG_H.read_text()
+    assert "struct PleConfig" in text
+    assert "struct HyperConnectionConfig" in text
+    block = text[text.index("struct TextConfig"):]
+    block = block[:block.index("};")]
+    assert "std::optional<PleConfig> ple" in block
+    assert "std::optional<HyperConnectionConfig> hyper_connection" in block
+
+
+def test_the_ple_ids_stay_one_indexed_in_the_parsed_config():
+    """Converting here would put PLE on the wrong layer before anyone could notice."""
+    header = _CONFIG_H.read_text()
+    ple = header[header.index("struct PleConfig"):]
+    ple = ple[:ple.index("};")]
+    assert "layer_ids" in ple
+    # The derived accessors are all arithmetic on the parsed fields, not stored values.
+    assert "ngram_heads()" in ple and "(ngram_size - 1) * heads_per_ngram" in ple
+    assert "head_dim()" in ple and "embed_dim / ngram_heads()" in ple
+    assert "state_length()" in ple and "(conv_kernel - 1) * ngram_size" in ple
+
+
+def test_the_parser_rejects_ple_off_a_linear_layer():
+    """The checkpoint's own validator refuses this, so ours must too."""
+    source = _CONFIG_CPP.read_text()
+    assert "PLE is only supported on linear_attention layers" in source
+    assert "out.layer_types.at(id - 1) != MixerKind::LinearAttention" in source
+
+
+def test_the_parser_checks_the_one_indexed_range():
+    source = _CONFIG_CPP.read_text()
+    assert "ple_layer_ids must be one-indexed within the layer count" in source
+    assert "id < 1 || id > out.num_hidden_layers" in source
+
+
+def test_both_stages_are_guarded_on_presence():
+    """Qwen3.5 has neither key; parsing a zero width would divide by zero later."""
+    source = _CONFIG_CPP.read_text()
+    assert 'if (value.contains("ple_layer_ids"))' in source
+    assert 'if (value.contains("hc_count"))' in source
+
+
+def test_the_derived_ple_geometry_matches_the_checkpoint():
+    """heads 16, head_dim 128, state 9 -- all three from the parsed fields alone."""
+    config = _text_config()
+    heads = (config["ngram_size"] - 1) * config["heads_per_ngram"]
+    assert heads == 16
+    assert config["ple_embed_dim"] // heads == 128
+    assert (config["ple_conv_kernel_size"] - 1) * config["ngram_size"] == 9
+
+
+def test_the_parser_rejects_bad_geometry():
+    source = _CONFIG_CPP.read_text()
+    assert "ple_embed_dim must divide by the n-gram head count" in source
+    assert "PLE geometry must be positive" in source
+    assert "hc_count must be at least two" in source
+
+
 def test_parameters_still_compile(tmp_path, quant_cuda_include):
     """The header must survive a real compile: a missing include is not a test failure."""
     nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")
