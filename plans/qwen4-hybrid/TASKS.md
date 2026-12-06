@@ -18,8 +18,8 @@
 | MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | **PASS**（29 项 + sanitizer 0 errors；MoE 由 policy 决定 A8，非 token 数） | `REPORTS/MOE-02.md` |
 | MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | TODO | |
-| EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | TODO | |
-| EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | TODO | |
+| EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | TODO（**当前阻塞点**） | |
+| EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | **部分 PASS**（CPU 参考 7/7、GPU 17 项、sanitizer 0；**缺真实 NVLink 传输与 EP-01 bank 分片**） | `REPORTS/EP-02.md` |
 | EP-03 | 专家内 TP2 对照（EP2 同源） | EP-02, MOE-03 | TODO | |
 | EP-04 | 可选 trace-balanced EP / Hybrid | EP-03, Q4-04 | TODO | |
 | Q4-01 | Qwen4 Recipe + loader + HC | Q4-00, QT-03 | TODO | |

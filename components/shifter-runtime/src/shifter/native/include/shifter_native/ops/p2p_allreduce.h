@@ -39,4 +39,19 @@ struct TpP2pState {
 void p2p_allreduce_residual_bf16(const TpP2pState& tp, int slot, std::int32_t tokens,
                                  Tensor& residual, CudaExecutionView execution);
 
+/**
+ * Computes contribution[i] = local[i] + peer[i] in FP32, with no residual.
+ *
+ * Expert parallelism needs exactly this and cannot use the entry above:
+ * `p2p_allreduce_residual_bf16` folds the residual into the sum, and since both
+ * replicas hold the residual, doing that at the expert boundary counts it twice.
+ * The plan fixes the order -- reduce the contributions, then apply the residual
+ * once on each replica -- so this entry exists to make that order expressible.
+ *
+ * The slots are the same ping-pong buffers as the bf16 path, but interpreted as
+ * FP32, so a caller must not mix the two on one slot without resizing it.
+ */
+void p2p_sum_contribution_f32(const TpP2pState& tp, int slot, std::int32_t tokens,
+                              Tensor& contribution, CudaExecutionView execution);
+
 } // namespace shifter_native::ops

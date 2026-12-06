@@ -67,6 +67,39 @@ __global__ void p2p_allreduce_residual_scalar_kernel(const __nv_bfloat16* __rest
     }
 }
 
+// EP-02 needs a plain sum of contributions, with no residual folded in.
+// The existing bf16 entry cannot serve that: it always adds the residual, so
+// calling it at the expert boundary would count the residual twice, once on each
+// replica. This kernel is deliberately separate rather than a flag on the old
+// one, and it accumulates in float so the reference is exact up to the final
+// conversion the caller chooses.
+struct alignas(16) F32x4 {
+    float v[4];
+};
+
+__launch_bounds__(256) __global__ void p2p_sum_contribution_f32x4_kernel(
+    const F32x4* __restrict__ local, const F32x4* __restrict__ peer,
+    F32x4* __restrict__ out, std::int64_t packs) {
+    const std::int64_t start  = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = start; i < packs; i += stride) {
+        const F32x4 lv = local[i];
+        const F32x4 pv = peer[i];
+        F32x4 ov;
+#pragma unroll
+        for (int e = 0; e < 4; ++e) ov.v[e] = lv.v[e] + pv.v[e];
+        out[i] = ov;
+    }
+}
+
+__global__ void p2p_sum_contribution_scalar_kernel(
+    const float* __restrict__ local, const float* __restrict__ peer,
+    float* __restrict__ out, std::int64_t n) {
+    const std::int64_t start  = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = start; i < n; i += stride) out[i] = local[i] + peer[i];
+}
+
 } // namespace
 
 void p2p_allreduce_residual_bf16(const TpP2pState& tp, int slot, std::int32_t tokens,
@@ -117,6 +150,59 @@ void p2p_allreduce_residual_bf16(const TpP2pState& tp, int slot, std::int32_t to
             static_cast<const __nv_bfloat16*>(local_ptr),
             static_cast<const __nv_bfloat16*>(peer_ptr),
             static_cast<__nv_bfloat16*>(residual.data), numel);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void p2p_sum_contribution_f32(const TpP2pState& tp, int slot, std::int32_t tokens,
+                              Tensor& contribution, CudaExecutionView execution) {
+    if (!tp.enabled()) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: TP state disabled");
+    }
+    if (slot < 0 || slot > 1) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: invalid ping-pong slot");
+    }
+    if (tokens < 0 || tokens > tp.max_tokens) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: tokens exceed P2P buffer capacity");
+    }
+    if (tokens == 0) return;
+    if (contribution.dtype != DType::FP32 || contribution.ne[0] != tp.hidden_size ||
+        contribution.ne[1] != tokens || contribution.ne[2] != 1 || contribution.ne[3] != 1) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: invalid contribution shape or dtype");
+    }
+    if (contribution.device != execution.device() || !contribution.is_contiguous() ||
+        !contribution.data) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: invalid contribution storage");
+    }
+    const void* local_ptr = tp.local_slots[slot];
+    const void* peer_ptr  = tp.peer_slots[slot];
+    if (!local_ptr || !peer_ptr) {
+        throw std::invalid_argument("p2p_sum_contribution_f32: null P2P slot buffer");
+    }
+
+    const cudaStream_t stream = execution.stream();
+    p2p_sync_kernel<<<1, 1, 0, stream>>>(tp.local_seq, tp.peer_seq);
+    CUDA_CHECK(cudaGetLastError());
+
+    const std::int64_t numel = static_cast<std::int64_t>(tp.hidden_size) * tokens;
+    constexpr std::int64_t kBlock = 256;
+    const auto is_aligned_16 = [](const void* p) {
+        return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0U;
+    };
+    if ((numel % 4) == 0 && is_aligned_16(local_ptr) && is_aligned_16(peer_ptr) &&
+        is_aligned_16(contribution.data)) {
+        const std::int64_t packs = numel / 4;
+        const std::int64_t grid  = std::min<std::int64_t>(
+            (packs + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_sum_contribution_f32x4_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const F32x4*>(local_ptr), static_cast<const F32x4*>(peer_ptr),
+            static_cast<F32x4*>(contribution.data), packs);
+    } else {
+        const std::int64_t grid = std::min<std::int64_t>(
+            (numel + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_sum_contribution_scalar_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const float*>(local_ptr), static_cast<const float*>(peer_ptr),
+            static_cast<float*>(contribution.data), numel);
     }
     CUDA_CHECK(cudaGetLastError());
 }
