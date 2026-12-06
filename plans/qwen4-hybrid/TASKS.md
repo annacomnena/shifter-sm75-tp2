@@ -185,7 +185,7 @@ threshold = 6*sqrt(energy/K)
 | 合计 | **6.33** |
 
 `6.33/2 = 3.17B` ↔ 官方 3B ✓。**lm_head 占 1/6**，EMB-02 优化有实际价值。
-| FUSE-01 | RegionBindings 加 ple/hyper_connection | — | **待做**（小）| — |
+| FUSE-01 | RegionBindings 加 PLE/HC 域 | FUSION-ASSESSMENT | **PASS**（8 项；★ `ple_lookup` 真名是 `ngram_embedding_lookup`；★ `hc_combine_norm` 重载使 decltype 歧义）| `REPORTS/FUSE-01.md` |
 | FUSE-02 | TextRun 插 PLE/HC 调用 | FUSE-01 | **待做** | — |
 | FUSE-03 | Qwen4 BlockParameters + planning | FUSE-02 | **待做** | — |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |
