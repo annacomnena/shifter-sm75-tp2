@@ -17,7 +17,7 @@
 | QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | **PASS**（18 项；中断→恢复 payload 一致且省 3/6 工作；manifest+dry-run） | `REPORTS/QT-03.md` |
 | MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | **PASS**（29 项 + sanitizer 0 errors；MoE 由 policy 决定 A8，非 token 数） | `REPORTS/MOE-02.md` |
-| MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | TODO | |
+| MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | **PASS**（14 项；A1S1+G8 共 6/6 位精确；G16 差异定性为 2^(bits-3) 真实差异） | `REPORTS/MOE-03.md` |
 | EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | **PASS**（12 项 + sanitizer 0；分片比例 0.500 实测字节，7.98 GiB/卡） | `REPORTS/EP-01.md` |
 | EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | **PASS**（CPU 参考 7/7、GPU 23 项含真实 NVLink 双线程握手、sanitizer 0） | `REPORTS/EP-02.md` |
 | EP-03 | 专家内 TP2 对照（EP2 同源） | EP-02, MOE-03 | TODO | |
