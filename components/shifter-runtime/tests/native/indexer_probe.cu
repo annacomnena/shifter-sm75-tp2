@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <cuda_runtime.h>
+
+#include <stdexcept>
+#include <string>
+
+#include "shifter/kernels/cuda/softmax_attention/indexer/indexer.cuh"
+
+namespace py = pybind11;
+
+namespace indexer = shifter_native::ops::detail::indexer;
+
+static void check(const char* what) {
+    const cudaError_t status = cudaGetLastError();
+    if (status != cudaSuccess) {
+        throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(status));
+    }
+}
+
+static py::array_t<float> score(py::array_t<float, py::array::c_style> query,
+                                py::array_t<std::int8_t, py::array::c_style> keys,
+                                py::array_t<float, py::array::c_style> scales) {
+    const int groups  = static_cast<int>(keys.shape(0));
+    const int dim     = static_cast<int>(keys.shape(1));
+    if (dim != indexer::kIndexerHeadDim) throw std::invalid_argument("keys must be 128-wide");
+    if (query.size() != indexer::kIndexerHeads * dim) throw std::invalid_argument("query size");
+    const int heads = indexer::kIndexerHeads;
+
+    float* device_query = nullptr;
+    std::int8_t* device_keys = nullptr;
+    float* device_scales = nullptr;
+    float* device_scores = nullptr;
+    cudaMalloc(&device_query, query.size() * sizeof(float));
+    cudaMalloc(&device_keys, keys.size() * sizeof(std::int8_t));
+    cudaMalloc(&device_scales, scales.size() * sizeof(float));
+    cudaMalloc(&device_scores, groups * sizeof(float));
+    cudaMemcpy(device_query, query.data(), query.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(device_keys, keys.data(), keys.size() * sizeof(std::int8_t), cudaMemcpyHostToDevice);
+    cudaMemcpy(device_scales, scales.data(), scales.size() * sizeof(float), cudaMemcpyHostToDevice);
+
+    indexer::indexer_score_kernel<indexer::kIndexerHeads, indexer::kIndexerHeadDim>
+        <<<groups, heads * 32, 0, nullptr>>>(device_query, device_keys, device_scales,
+                                             device_scores, groups);
+    check("score");
+    cudaDeviceSynchronize();
+
+    py::array_t<float> result(groups);
+    cudaMemcpy(result.mutable_data(), device_scores, groups * sizeof(float),
+               cudaMemcpyDeviceToHost);
+    cudaFree(device_query); cudaFree(device_keys); cudaFree(device_scales);
+    cudaFree(device_scores);
+    return result;
+}
+
+static py::array_t<std::int32_t> topk(py::array_t<float, py::array::c_style> scores,
+                                      int group_budget) {
+    const int groups = static_cast<int>(scores.shape(1));
+    const int queries = static_cast<int>(scores.shape(0));
+    constexpr int Threads = 256;
+
+    float* device_scores = nullptr;
+    std::int32_t* device_selected = nullptr;
+    std::int32_t* device_scratch = nullptr;
+    std::int32_t* device_taken = nullptr;
+    cudaMalloc(&device_scores, scores.size() * sizeof(float));
+    cudaMalloc(&device_selected, std::size_t(queries) * group_budget * sizeof(std::int32_t));
+    cudaMalloc(&device_scratch, std::size_t(queries) * Threads * sizeof(std::int32_t));
+    cudaMalloc(&device_taken, std::size_t(queries) * groups * sizeof(std::int32_t));
+    cudaMemcpy(device_scores, scores.data(), scores.size() * sizeof(float),
+               cudaMemcpyHostToDevice);
+
+    indexer::indexer_topk_kernel<Threads><<<queries, Threads, 0, nullptr>>>(
+        device_scores, groups, group_budget, device_selected, queries, device_scratch,
+        device_taken);
+    check("topk");
+    cudaDeviceSynchronize();
+
+    py::array_t<std::int32_t> result({queries, group_budget});
+    cudaMemcpy(result.mutable_data(), device_selected,
+               std::size_t(queries) * group_budget * sizeof(std::int32_t),
+               cudaMemcpyDeviceToHost);
+    cudaFree(device_scores); cudaFree(device_selected); cudaFree(device_scratch);
+    cudaFree(device_taken);
+    return result;
+}
+
+PYBIND11_MODULE(_indexer_probe, m) {
+    m.def("score", &score);
+    m.def("topk", &topk);
+}
