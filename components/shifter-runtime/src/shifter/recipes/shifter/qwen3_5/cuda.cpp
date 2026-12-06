@@ -1928,6 +1928,20 @@ struct RankEngine {
     std::map<std::string, std::size_t> memory() const {
         std::map<std::string, std::size_t> d;
         d["resident_weights_bytes"] = model ? model->storage_stats().device_capacity_bytes : 0;
+        // Full materializer accounting. resident_weights_bytes alone cannot say
+        // whether the gap against the TP-sharded file size is packaging, padding,
+        // or a tensor that is replicated rather than split.
+        if (model) {
+            const auto& st = model->storage_stats();
+            d["weights_file_bytes"]       = st.file_bytes;
+            d["weights_read_bytes"]       = st.read_bytes;
+            d["weights_h2d_bytes"]        = st.h2d_bytes;
+            d["weights_host_capacity"]    = st.host_capacity_bytes;
+            d["weights_owned_value"]      = st.owned_value_bytes;
+            d["weights_peak_staging"]     = st.peak_staging_bytes;
+            d["weights_device_objects"]   = st.device_object_count;
+            d["weights_host_objects"]     = st.host_object_count;
+        }
         d["mapped_proposal_head"] = 0;
         d["registered_host_weight_bytes"] = model ? model->storage_stats().registered_host_bytes : 0;
         d["state_bytes"] = resources ? resources->context.size() : 0;
