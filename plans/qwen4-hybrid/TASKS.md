@@ -1,0 +1,100 @@
+# Qwen4-35B-A3B 任务清单
+
+基线 commit：`9e83270`（fork `annacomnena/shifter-sm75-tp2`，分支 `sm75`）
+计划：`plans/qwen4-hybrid/PLAN.md`（v1.1）
+状态：TODO / IN_PROGRESS / PASS / FAIL / BLOCKED
+
+第一轮开工项（计划 §12）：**Q4-00、BASE-01、QT-01/02、MOE-01**，并行 WP-01/MTP-01 manifest，先做 PLE-01 的 CPU reference fixture。
+
+| ID | 工作项 | 依赖 | 状态 | commit / 报告 |
+|---|---|---|---|---|
+| Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **IN_PROGRESS**（规格已锁定，阻塞于 config.json 原文） | `REPORTS/Q4-00.md` |
+| BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
+| WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | TODO | |
+| MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |
+| QT-01 | Q8 Reader + CPU reference decode | BASE-01 | TODO | |
+| QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | TODO | |
+| QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | TODO | |
+| MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | TODO | |
+| MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | TODO | |
+| MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | TODO | |
+| EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | TODO | |
+| EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | TODO | |
+| EP-03 | 专家内 TP2 对照（EP2 同源） | EP-02, MOE-03 | TODO | |
+| EP-04 | 可选 trace-balanced EP / Hybrid | EP-03, Q4-04 | TODO | |
+| Q4-01 | Qwen4 Recipe + loader + HC | Q4-00, QT-03 | TODO | |
+| EMB-01 | Token Embedding GPU baseline + CPU Gather | Q4-01, WP-01 | TODO | |
+| EMB-02 | GPU vocab TP2 LM Head + reference sampling | Q4-01, MOE-02, WP-01 | TODO | |
+| PLE-01 | 官方 N-gram hash 与行布局 reference | Q4-00 | TODO | |
+| PLE-02 | CPU 一份表、RAM/mmap + 同步 Gather | PLE-01, WP-01 | TODO | |
+| PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | TODO | |
+| Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | TODO | |
+| Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | TODO | |
+| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | TODO | |
+| MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | TODO | |
+| MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | TODO | |
+| QSA-01 | SM75 sparse attention optimized | Q4-04 | TODO | |
+| PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
+| PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
+| QT-04 | 校准、敏感专家混合精度 | Q4-04 | TODO | |
+| SERVE-01 | Continuous batching、长期稳定性 | MEM-02, Q4-04 | TODO | |
+| MTP-02 | 原生 MTP sharded 权重与 Draft/Verify reference | MTP-01, Q4-04, WP-01 | TODO | |
+| MTP-03 | Target/Draft 事务、回滚 | MTP-02, MEM-02, Q4-02 | TODO | |
+| MTP-04 | k 扫描、单卡对照、hot embedding/graph | MTP-03, SERVE-01 | TODO | |
+| SPEC-01 | 独立 DFlash2 适配（可选） | MTP-03, SERVE-01 | TODO | |
+| CACHE-01 | 可选压缩专家缓存 | SERVE-01 | TODO | |
+
+---
+
+## 第一轮静态勘察已核实的事实（可在后续任务直接引用）
+
+抽查计划 §2 的 6 条源码路径，全部与文档描述一致：
+
+| 计划声称 | 核实结果 |
+|---|---|
+| `R/recipes/shifter/qwen3_5/native/definition.cpp:172` 拒绝非 Dense TP2 | ✅ `throw "...TP=2 only supports Dense FFN models"` |
+| `recipes/shared/native/common/moe/weights.cpp:155-185` resident bank 有全局 ID offset/mask | ✅ 且 **Gate/Up 与 Down 必须 `common plane offset`**（`e.down->data - first_down->data != offset` 即抛错） |
+| `ExpertSubset` 是执行限制，不减少 bank 占用 | ✅ `struct ExpertSubset { ExpertSubsetKind kind; Tensor mask; }`，I32[E] 0/1 filter |
+| `kExpertAbsentOffset` | ✅ `weight_bank.h:9` = `UINT64_MAX` |
+| `regions/shared/cuda/moe/operands.cpp` 已注册 2048/512/256/8 | ✅ 同时注册 2560/512/512/10 |
+| `groupwise_int/kernels/cuda/groupwise_int/` 存在 | ✅ |
+
+### 新增发现（计划未记录，影响路线选择）
+
+`operands.cpp:37-47` 对 **INT8 channel Routed 硬性要求 `A16Only`**：
+
+```cpp
+if (f.gate_up_type == QType::PQ_INT8_CHANNEL_BF16) {
+    require(... && f.gate_up_policy == LinearPolicy::A16Only
+             && f.down_policy == LinearPolicy::A16Only, "unsupported INT8 channel profile");
+    return;
+}
+```
+
+而 **INT4/INT5/INT6（G8/G16 低比特）组合用的是 `valid_linear_policy`**，即允许 A8/A4。
+
+后果：**路线 S（SQ4/SQ5）在 MoE 上不加任何 policy 改动就允许低比特激活**；路线 P 的 W8A8 需要先放开 `A16Only`（MOE-02）。
+计划 §6.1 写的是"建议先完成 W8A8 Routed 参考（当前 A16Only 限制）"，就引擎结构而言正确，但**从已注册路径看，SQ4/SQ5 的 A8/A4 门槛更低**，MOE-01 可以先行取证。
+
+Shared expert 侧 `operands.cpp:58-66`：INT8 channel **已是 `valid_linear_policy`**（允许 A8），只有 I512 一种 intermediate 注册。
+
+### 显存基线（27B Dense，供 Qwen4 对比）
+
+8192 chunk / 32K ctx / 2 slots / TP2 / int8KV，每卡 MiB：
+
+| 项 | MiB |
+|---|---|
+| resident_weights | 16895.2 |
+| state（含 KV） | 1243.3 |
+| workspace | 1004.1 |
+| persistent | 174.1 |
+| tp slots | 160.0 |
+| output | 123.8 |
+| 报告合计 | 19600.5 |
+| nvidia-smi 实测 | 20093 |
+| **每卡余量** | **1071** |
+
+详见 `wiki/topics/qwen27b-int8.md`。
+
+MoE workspace 参考（`groupwise_int/workspace.h`）：H2048/I512 下 55,360 B/token = 54.0625 KiB/token；
+C=8192 时三项 432.50 MiB/卡。EP2 不自动减半，第一版按最坏 A=8C 分配。
