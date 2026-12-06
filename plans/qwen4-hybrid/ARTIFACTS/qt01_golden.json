@@ -1,0 +1,78 @@
+{
+ "model": "qt01-fixture",
+ "note": "QT-01 golden: real GGUF written by the official gguf writer, decoded by tools/quantization/readers/gguf_q8.py and cross-checked against gguf.quants.dequantize",
+ "file_sha256": "89d5d394806d5cef41d9a259af664e72e9721c19beddcaad514b39ac12215ce5",
+ "file_bytes": 2240,
+ "tensors": [
+  {
+   "name": "t_f32",
+   "shape": [
+    8,
+    16
+   ],
+   "ggml_type": 0,
+   "type_name": "F32",
+   "bpw": 32.0
+  },
+  {
+   "name": "t_f16",
+   "shape": [
+    8,
+    16
+   ],
+   "ggml_type": 1,
+   "type_name": "F16",
+   "bpw": 16.0
+  },
+  {
+   "name": "t_bf16",
+   "shape": [
+    8,
+    16
+   ],
+   "ggml_type": 30,
+   "type_name": "BF16",
+   "bpw": 16.0
+  },
+  {
+   "name": "t_q8_0",
+   "shape": [
+    4,
+    64
+   ],
+   "ggml_type": 8,
+   "type_name": "Q8_0",
+   "bpw": 8.5
+  },
+  {
+   "name": "t_q4_0",
+   "shape": [
+    4,
+    64
+   ],
+   "ggml_type": 2,
+   "type_name": "Q4_0",
+   "bpw": 4.5
+  },
+  {
+   "name": "t_q5_0",
+   "shape": [
+    4,
+    64
+   ],
+   "ggml_type": 6,
+   "type_name": "Q5_0",
+   "bpw": 5.5
+  }
+ ],
+ "int32_bound": {
+  "512": {
+   "bound": 8258048,
+   "fits": true
+  },
+  "2048": {
+   "bound": 33032192,
+   "fits": true
+  }
+ }
+}
