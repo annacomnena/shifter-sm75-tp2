@@ -117,8 +117,41 @@ static py::array_t<std::int32_t> ranks_to_kv(
     return result;
 }
 
+static py::array_t<std::int32_t> expand_groups(
+        py::array_t<std::int32_t, py::array::c_style> groups, int budget, int group_size) {
+    const int count = static_cast<int>(groups.size());
+    constexpr int Threads = 256;
+
+    std::int32_t* device_groups = nullptr;
+    std::int32_t* device_ranks = nullptr;
+    cudaMalloc(&device_groups, count * sizeof(std::int32_t));
+    cudaMalloc(&device_ranks, budget * sizeof(std::int32_t));
+    cudaMemcpy(device_groups, groups.data(), count * sizeof(std::int32_t),
+               cudaMemcpyHostToDevice);
+
+    const int blocks = (budget + Threads - 1) / Threads;
+    if (group_size == 4) {
+        indexer::indexer_expand_groups_kernel<4><<<blocks, Threads, 0, nullptr>>>(
+            device_groups, count, device_ranks, budget);
+    } else if (group_size == 2) {
+        indexer::indexer_expand_groups_kernel<2><<<blocks, Threads, 0, nullptr>>>(
+            device_groups, count, device_ranks, budget);
+    } else {
+        throw std::invalid_argument("group_size must be 2 or 4");
+    }
+    check("expand_groups");
+    cudaDeviceSynchronize();
+
+    py::array_t<std::int32_t> result(budget);
+    cudaMemcpy(result.mutable_data(), device_ranks, budget * sizeof(std::int32_t),
+               cudaMemcpyDeviceToHost);
+    cudaFree(device_groups); cudaFree(device_ranks);
+    return result;
+}
+
 PYBIND11_MODULE(_indexer_probe, m) {
     m.def("score", &score);
     m.def("topk", &topk);
     m.def("ranks_to_kv", &ranks_to_kv);
+    m.def("expand_groups", &expand_groups);
 }

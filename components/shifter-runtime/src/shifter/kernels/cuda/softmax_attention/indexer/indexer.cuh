@@ -182,4 +182,30 @@ __global__ __launch_bounds__(Threads) void indexer_ranks_to_kv_kernel(
         out[index] = low - 1 + prefix;
     }
 }
+
+// Each selected group expands to `group_size` consecutive ranks, padded to the
+// budget with -1.
+//
+// A -1 group must stay -1 rather than becoming -1 + offset: the arithmetic would
+// quietly turn the absent marker into three real positions, and attention would read
+// keys nobody selected.
+//
+// Written as its own kernel because it is a pure mapping with no reduction and no
+// order, so it belongs in the same band as the rank search rather than nested in
+// the selection.
+template <int GroupSize>
+__global__ void indexer_expand_groups_kernel(
+    const std::int32_t* groups, int selected_count, std::int32_t* ranks, int budget) {
+    for (int index = blockIdx.x * blockDim.x + threadIdx.x; index < budget;
+         index += blockDim.x * gridDim.x) {
+        const int group_slot = index / GroupSize;
+        const int offset     = index % GroupSize;
+        if (group_slot >= selected_count) {
+            ranks[index] = -1;
+            continue;
+        }
+        const std::int32_t group = groups[group_slot];
+        ranks[index] = group < 0 ? -1 : group * GroupSize + offset;
+    }
+}
 }

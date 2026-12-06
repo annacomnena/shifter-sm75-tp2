@@ -184,3 +184,61 @@ def test_ranks_to_kv_handles_a_full_budget(probe):
     expected = (np.searchsorted(cumulative, ranks, side="right") - 1
                 + cumulative[0]).astype(np.int32)
     np.testing.assert_array_equal(got, expected)
+
+
+def test_expand_groups_matches_the_reference(probe):
+    """Each group becomes `group_size` consecutive ranks, padded to the budget."""
+    groups = np.array([3, 0, 7], dtype=np.int32)
+    got = probe.expand_groups(groups, 16, 4)
+    expected = np.concatenate([
+        np.array([3 * 4 + o for o in range(4)]),
+        np.array([0 * 4 + o for o in range(4)]),
+        np.array([7 * 4 + o for o in range(4)]),
+        np.full(4, -1),
+    ]).astype(np.int32)
+    np.testing.assert_array_equal(got, expected)
+
+
+def test_expand_groups_preserves_the_absent_marker(probe):
+    """-1 must not become -1 + offset: that would invent real positions."""
+    groups = np.array([2, -1, -1, 5], dtype=np.int32)
+    got = probe.expand_groups(groups, 16, 4)
+    assert got[:4].tolist() == [8, 9, 10, 11]
+    assert got[4:12].tolist() == [-1] * 8
+    assert got[12:16].tolist() == [20, 21, 22, 23]
+
+
+def test_expand_groups_pads_past_the_selection(probe):
+    """A short selection still fills the whole budget, so attention's width is fixed."""
+    groups = np.array([1], dtype=np.int32)
+    got = probe.expand_groups(groups, 8, 4)
+    assert got[:4].tolist() == [4, 5, 6, 7]
+    assert got[4:].tolist() == [-1] * 4
+
+
+def test_expand_groups_handles_group_size_two(probe):
+    """group_size 2 is the other configuration the reference allows."""
+    groups = np.array([5, -1, 0], dtype=np.int32)
+    got = probe.expand_groups(groups, 6, 2)
+    assert got.tolist() == [10, 11, -1, -1, 0, 1]
+
+
+def test_expand_groups_handles_the_real_budget(probe):
+    """2048 budget at group_size 4 is the production width."""
+    groups = np.arange(512, dtype=np.int32)
+    got = probe.expand_groups(groups, 2048, 4)
+    np.testing.assert_array_equal(got, np.arange(2048, dtype=np.int32))
+
+
+def test_ranks_to_kv_consumes_expanded_ranks(probe):
+    """The two kernels compose: expand then search lands the expanded positions."""
+    cumulative = np.array([0] + list(range(1, 2049)), dtype=np.int32)
+    groups = np.array([5, 1, 9], dtype=np.int32)
+    ranks = probe.expand_groups(groups, 32, 4)
+    got = probe.ranks_to_kv(ranks, cumulative)
+    expected = np.array(
+        [cumulative[max(r, 0)] if r >= 0 else -1 for r in ranks.tolist()], dtype=np.int32)
+    # -1 preserves the marker; everything else lands on the rank it points at.
+    assert got[:12].tolist() == [20, 21, 22, 23, 4, 5, 6, 7, 36, 37, 38, 39]
+    assert got[12:].tolist() == [-1] * 20
+    del expected
