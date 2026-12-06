@@ -29,11 +29,18 @@ def probe(tmp_path_factory, quant_cuda_include):
         architecture += 'a'
     build_dir = os.environ.get('SHIFTER_NATIVE_BUILD_DIR')
     generated = []
-    if build_dir:
-        generated = ['-I'+str(Path(build_dir)/'cuda/generated')]
+    lib_dir = Path(native.__file__).parent
+    for candidate in (Path(build_dir) / 'cuda' / 'generated', Path(build_dir) / 'generated') if build_dir else ():
+        if candidate.is_dir():
+            generated = ['-I' + str(candidate)]
+            break
+    for candidate in (lib_dir / 'cuda' / 'lib', Path(build_dir) / 'cuda' / 'lib'):
+        if (candidate / 'libshifter_native_ops.so').exists():
+            lib_dir = candidate
+            break
     subprocess.run([str(Path(CUDA_HOME)/'bin/nvcc'),'-O3','-std=c++20',f'-arch=sm_{architecture}','-shared','-Xcompiler=-fPIC',
         *generated,'-I'+str(root/'src'),quant_cuda_include,*includes,str(root/'tests/native/moe_projection_probe.cu'),
-        '-L'+str(library),'-lshifter_native_core','-lshifter_native_ops','-Xlinker=-rpath,'+str(library),'-o',str(output)],check=True,capture_output=True,text=True)
+        '-L'+str(lib_dir),'-lshifter_native_core','-lshifter_native_ops','-Xlinker=-rpath,'+str(lib_dir),'-o',str(output)],check=True,capture_output=True,text=True)
     spec=importlib.util.spec_from_file_location('_moe_projection_probe',output)
     result=importlib.util.module_from_spec(spec);spec.loader.exec_module(result)
     return result

@@ -15,7 +15,7 @@
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | TODO | |
 | QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | TODO | |
 | QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | TODO | |
-| MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | TODO | |
+| MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，零 Xid；sanitizer 环境不可用） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | TODO | |
 | MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | TODO | |
 | EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | TODO | |
