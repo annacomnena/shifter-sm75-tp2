@@ -5,6 +5,7 @@
 #include "shifter/regions/shared/cuda/dense_mlp.h"
 #include "shifter/regions/shared/cuda/moe_execution.h"
 #include "shifter/recipes/shifter/qwen3_5/native/model.h"
+#include "shifter/native/include/shifter_native/ops/ple.h"
 #include "shifter/native/include/shifter_native/ops/weight_input.h"
 
 #include <array>
@@ -43,11 +44,52 @@ struct GdnParameters {
     LinearParameters output;
 };
 
+// The n-gram PLE block, present on one layer of Qwen4 and no layer of Qwen3.5.
+//
+// `key_proj` maps the table's `ple_embed_dim` row to `hidden_size * hc_count`, not to
+// `hidden_size`: the PLE block writes four residual streams directly, which is what
+// lets the following hyper-connection consume it without a separate expansion. Its
+// three norms consequently have `group_size = hidden_size` over an `hc_count`-wide row.
+//
+// `conv1d` runs with `dilation = ngram_size` and `groups = hc_count * hidden_size`, so
+// it is depthwise: each stream is convolved independently, which is why the op takes a
+// kernel tensor rather than a weight matrix.
+struct PleParameters {
+    LinearParameters key_proj, value_proj;
+    Tensor norm_key, norm_query, norm_conv;
+    Tensor conv_kernel;      // BF16 [hc_count * hidden_size, 1, ple_conv_kernel_size]
+    Tensor layer_multipliers;
+    ops::Nf4EmbeddingShard embedding;  // shards are selected by ple_layer_index
+    std::array<std::int32_t, 4> projection_rows;
+};
+
+// The hyper-connection mixer, one of these before attention and one before the MLP.
+//
+// Every mix is `input_mix_weight_down [lowrank, hc_count*hidden]` then
+// `input_mix_weight_up [hc_count*hidden, lowrank]`, so the pair is a rank-`hc_lowrank`
+// bottleneck over four streams rather than a dense `hc_count*hidden` mix. `hc_norm`
+// normalises each stream independently at `group_size = hidden`.
+//
+// `block_inject` is [hc_count, hc_count*hidden]: it is added to the block's own output
+// before the up-projection so the block can push into streams other than its own. The
+// top-level mixer has no block to inject into and so carries no such tensor, which is
+// why the member is optional rather than always present.
+struct HyperConnectionParameters {
+    Tensor norm;
+    LinearParameters input_mix_down, input_mix_up;
+    Tensor block_inject;  // [hc_count, hc_count*hidden]; absent on the top-level mixer
+};
+
 struct BlockParameters {
     Tensor input_norm, post_attention_norm;
     std::variant<AttentionParameters, GdnParameters> mixer;
     FfnParameters ffn;
     ops::MoeExecutionHints projection_prefetch;
+    // Qwen3.5 leaves both empty. They are on the shared struct rather than a Qwen4
+    // subclass for the same reason the bindings are: one layer loop for both checkpoints.
+    std::optional<PleParameters> ple;
+    std::optional<HyperConnectionParameters> attn_hyper_connection;
+    std::optional<HyperConnectionParameters> mlp_hyper_connection;
 };
 
 struct TextParameters {

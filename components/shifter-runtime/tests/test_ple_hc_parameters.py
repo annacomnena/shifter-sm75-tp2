@@ -1,0 +1,241 @@
+"""The PLE and hyper-connection parameter shapes, derived and then checked.
+
+Every number here was cross-checked against the checkpoint's own tensors after the
+shape was read out of the modeling code, because the two disagreements I found while
+doing it were both my arithmetic rather than the checkpoint's.
+"""
+
+import json
+import struct
+from pathlib import Path
+import re
+import subprocess
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+_MODEL = _REPO / "models" / "Qwen4-35B-A3B-FP8"
+_INDEX = _MODEL / "model.safetensors.index.json"
+_CONFIG = _MODEL / "config.json"
+_PARAMS = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+           / "shifter" / "qwen3_5" / "native" / "execution" / "parameters.h")
+_SRC = _REPO / "components" / "shifter-runtime" / "src"
+
+missing_model = pytest.mark.skipif(
+    not _INDEX.exists() or not _CONFIG.exists(), reason="Qwen4 checkpoint not present")
+
+
+def _text_config():
+    return json.loads(_CONFIG.read_text())["text_config"]
+
+
+def _weight_map():
+    return json.loads(_INDEX.read_text())["weight_map"]
+
+
+def _shape(weight_map, name):
+    """Read one tensor's dtype and shape out of its shard header."""
+    shard = _MODEL / weight_map[name]
+    with shard.open("rb") as handle:
+        header = struct.unpack("<Q", handle.read(8))[0]
+        meta = json.loads(handle.read(header))
+    return meta[name]["dtype"], meta[name]["shape"]
+
+
+# --- arithmetic that the checkpoint can confirm ------------------------------
+
+
+@missing_model
+def test_hc_hidden_size_is_counted_not_assumed():
+    """8192 is hc_count * hidden, and that is the width PLE's key_proj writes."""
+    config = _text_config()
+    hc_hidden = config["hc_count"] * config["hidden_size"]
+    assert hc_hidden == 8192
+    weight_map = _weight_map()
+    _, shape = _shape(weight_map, "model.language_model.layers.1.ple.key_proj.weight")
+    assert shape == [hc_hidden, config["ple_embed_dim"]]
+
+
+@missing_model
+def test_ple_key_proj_writes_four_streams_directly():
+    """key_proj's output is hc_hidden, not hidden.
+
+    This is what lets the hyper-connection consume PLE without re-expanding: the block
+    already wrote four streams. Assuming `hidden` here would produce a key_proj one
+    quarter the width and three missing norm groups.
+    """
+    config = _text_config()
+    _, key = _shape(_weight_map(), "model.language_model.layers.1.ple.key_proj.weight")
+    _, value = _shape(_weight_map(), "model.language_model.layers.1.ple.value_proj.weight")
+    assert key[0] == config["hidden_size"] * config["hc_count"]
+    assert value[0] == config["hidden_size"], "value_proj is one stream, unlike key"
+
+
+@missing_model
+def test_ngram_heads_and_head_dim_multiply_to_ple_embed_dim():
+    """(ngram_size - 1) * heads_per_ngram = 16 heads, 16 * 128 = 2048."""
+    config = _text_config()
+    heads = (config["ngram_size"] - 1) * config["heads_per_ngram"]
+    assert heads == 16
+    assert config["ple_embed_dim"] // heads == 128
+    assert heads * 128 == config["ple_embed_dim"]
+
+
+@missing_model
+def test_the_conv_is_depthwise_with_dilation_ngram_size():
+    """groups == channels means each stream convolves independently."""
+    config = _text_config()
+    hc_hidden = config["hc_count"] * config["hidden_size"]
+    _, conv = _shape(_weight_map(), "model.language_model.layers.1.ple.conv1d.weight")
+    assert conv == [hc_hidden, 1, config["ple_conv_kernel_size"]]
+    assert config["ple_conv_kernel_size"] == 4
+    # Dilation is ngram_size, which is why the state length is (kernel-1)*dilation.
+    assert (config["ple_conv_kernel_size"] - 1) * config["ngram_size"] == 9
+
+
+@missing_model
+def test_the_ple_layer_ids_are_one_indexed():
+    """config says [2]; the checkpoint stores that layer as `layers.1`.
+
+    The configuration's own validation says "one-indexed ids in [1, num_hidden_layers]",
+    so reading [2] as a zero-based index would put PLE on the wrong layer and, worse,
+    would pass every shape check because both layers have the same tensor names.
+    """
+    config = _text_config()
+    ids = config["ple_layer_ids"]
+    assert ids == [2], f"ple_layer_ids changed: {ids}"
+    weight_map = _weight_map()
+    stored = sorted({int(m.group(1)) for name in weight_map
+                     if (m := re.search(r"layers\.(\d+)\.ple\.", name))})
+    assert stored == [1]
+    assert [index - 1 for index in ids] == stored
+
+
+@missing_model
+def test_ple_sits_on_a_linear_attention_layer():
+    """The configuration refuses PLE on anything but linear_attention."""
+    config = _text_config()
+    layer_types = config["layer_types"]
+    for index in config["ple_layer_ids"]:
+        assert layer_types[index - 1] == "linear_attention", (
+            f"PLE at one-indexed {index} is on "
+            f"{layer_types[index - 1]}")
+
+
+@missing_model
+def test_hyper_connection_tensor_count_partitions_by_owner():
+    """334 = 323 text + 11 MTP, and 323 = 320 layers + 3 top-level.
+
+    The gap between 334 and the 323 the layer count predicts is the MTP block, which
+    carries its own mixer and one layer of the same eight tensors. Counting it as part
+    of the text stack would double-count it in a budget.
+    """
+    weight_map = _weight_map()
+    names = [name for name in weight_map if "hyper_connection" in name]
+    text_top = [n for n in names if n.startswith("model.language_model.hyper_connection_mixer")]
+    text_layers = [n for n in names
+                   if re.match(r"model\.language_model\.layers\.[0-9]+\.(attn|mlp)_hyper", n)]
+    mtp = [n for n in names if n.startswith("mtp.")]
+    assert len(names) == 334
+    assert len(text_top) == 3
+    assert len(text_layers) == 40 * 2 * 4 == 320
+    assert len(mtp) == 11, "1 layer * 2 * 4 plus the MTP mixer's 3"
+    assert len(text_top) + len(text_layers) + len(mtp) == len(names)
+
+
+@missing_model
+def test_the_top_level_mixer_has_no_block_injection():
+    """There is no block to inject into at the top, so the tensor is absent."""
+    names = [n for n in _weight_map() if n.startswith("model.language_model.hyper_connection_mixer")]
+    members = {n.rsplit(".", 2)[-2] for n in names}
+    assert "block_inject_weight" not in members, sorted(members)
+    assert members == {"hc_norm", "input_mix_weight_down", "input_mix_weight_up"}
+
+
+@missing_model
+def test_the_hyper_connection_pair_is_a_low_rank_bottleneck():
+    """down is [lowrank, hc_hidden] and up is [hc_hidden, lowrank], so it is a rank-256
+    bottleneck over four streams rather than a dense 8192-wide mix."""
+    config = _text_config()
+    lowrank = config["hc_lowrank"]
+    hc_hidden = config["hc_count"] * config["hidden_size"]
+    weight_map = _weight_map()
+    _, down = _shape(weight_map, "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_down.weight")
+    _, up = _shape(weight_map, "model.language_model.layers.0.attn_hyper_connection.input_mix_weight_up.weight")
+    _, inject = _shape(weight_map, "model.language_model.layers.0.attn_hyper_connection.block_inject_weight.weight")
+    _, norm = _shape(weight_map, "model.language_model.layers.0.attn_hyper_connection.hc_norm.weight")
+    assert down == [lowrank, hc_hidden]
+    assert up == [hc_hidden, lowrank]
+    assert inject == [config["hc_count"], hc_hidden]
+    assert norm == [hc_hidden]
+
+
+@missing_model
+def test_hyper_connection_parameters_per_set():
+    """4,235,264 parameters per set, 80 sets, 0.63 GiB -- all three confirmed."""
+    config = _text_config()
+    lowrank = config["hc_lowrank"]
+    hc_hidden = config["hc_count"] * config["hidden_size"]
+    per_set = hc_hidden + 2 * lowrank * hc_hidden + config["hc_count"] * hc_hidden
+    assert per_set == 4235264
+    sets = 40 * 2
+    assert per_set * sets == 338821120
+    assert pytest.approx(0.63, abs=0.01) == per_set * sets * 2 / 2**30
+
+
+@missing_model
+def test_the_table_parameters_are_in_the_not_convert_list():
+    """PLE's table is in modules_to_convert; the surrounding linears are excluded.
+
+    Reading the format from an earlier note rather than from the checkpoint would have
+    put the whole PLE block on one side of that boundary.
+    """
+    quant = json.loads(_CONFIG.read_text())["quantization_config"]
+    convert = quant["modules_to_convert"]
+    assert any("ple_embedding" in name for name in convert), convert
+    excluded = quant["modules_to_not_convert"]
+    assert any("ple.key_proj" in name for name in excluded), "key_proj is BF16"
+    assert any("ple.conv1d" in name for name in excluded), "conv1d is BF16"
+
+
+# --- the C++ side ------------------------------------------------------------
+
+
+def test_parameters_declare_both_new_blocks():
+    text = _PARAMS.read_text()
+    for member in ("struct PleParameters", "struct HyperConnectionParameters",
+                   "std::optional<PleParameters> ple",
+                   "std::optional<HyperConnectionParameters> attn_hyper_connection",
+                   "std::optional<HyperConnectionParameters> mlp_hyper_connection"):
+        assert member in text, f"{member} missing"
+
+
+def test_the_new_blocks_are_optional_so_qwen3_5_pays_nothing():
+    """Qwen3.5 has neither, and an engaged optional would run a block with no weights."""
+    text = _PARAMS.read_text()
+    block = text[text.index("struct BlockParameters"):]
+    block = block[:block.index("};")]
+    for member in ("ple", "attn_hyper_connection", "mlp_hyper_connection"):
+        line = next(l for l in block.splitlines() if member in l and "optional" in l)
+        assert "std::optional<" in line
+    # And the existing four stay non-optional, which is what keeps Qwen3.5 unchanged.
+    for member in ("input_norm", "mixer", "ffn", "projection_prefetch"):
+        assert re.search(rf"\b{member}\b", block)
+
+
+def test_parameters_still_compile(tmp_path, quant_cuda_include):
+    """The header must survive a real compile: a missing include is not a test failure."""
+    nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")
+    if not nvcc.exists():
+        pytest.skip("nvcc not available")
+    source = tmp_path / "check.cpp"
+    source.write_text(
+        '#include "shifter/recipes/shifter/qwen3_5/native/execution/parameters.h"\n'
+        "int main() { return 0; }\n")
+    result = subprocess.run(
+        [str(nvcc), "-std=c++20", "-c", "-o", str(tmp_path / "check.o"),
+         "-I" + str(_SRC),
+         "-I" + str(_REPO / "components" / "shifter-runtime" / "third_party"),
+         quant_cuda_include, str(source)],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
