@@ -161,6 +161,7 @@ class CudaExecution:
                 'prepared_projections': prepared_projection_bindings(self.program)}
     def speculative_statistics(self):return None if self.mtp is None else dict(self.mtp.statistics)
     def memory_statistics(self):return {**dict(self.program.memory()),'state_pool':self.resources.statistics()} if not self.closed else {}
+    def memory_per_rank(self):return list(self.program.memory_per_rank()) if not self.closed else []
     def close(self):
         with self._lock:
             if not self.closed:

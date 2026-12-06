@@ -175,6 +175,8 @@ PYBIND11_MODULE(_cuda, m) {
         .def("abort", &PreparedRecipe::abort, py::call_guard<py::gil_scoped_release>())
         .def("timings", &PreparedRecipe::timings, py::call_guard<py::gil_scoped_release>())
         .def("memory", &PreparedRecipe::memory, py::call_guard<py::gil_scoped_release>())
+        .def("memory_per_rank", &PreparedRecipe::memory_per_rank,
+             py::call_guard<py::gil_scoped_release>())
         .def("execution_stages", &PreparedRecipe::execution_stages,
              py::call_guard<py::gil_scoped_release>())
         .def("close", &PreparedRecipe::close, py::call_guard<py::gil_scoped_release>())

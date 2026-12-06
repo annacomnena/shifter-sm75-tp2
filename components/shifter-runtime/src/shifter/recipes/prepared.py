@@ -107,6 +107,11 @@ class BoundExecution:
             result.setdefault("resource_pool", pool_stats())
         return result
 
+    def memory_per_rank(self):
+        self._open()
+        inspect = getattr(self._execution, "memory_per_rank", None)
+        return [] if not callable(inspect) else list(inspect())
+
     def component_bindings(self):
         """Inspect the prepared composition without exposing mutable backend state."""
         self._open()
@@ -327,6 +332,16 @@ class SharedPreparedRecipe:
             if callable(pool_stats):
                 result.setdefault("resource_pool", pool_stats())
             return result
+
+    def memory_per_rank(self):
+        """Per-device footprint. The aggregate view hides a single rank running
+        out of room, which is the case that actually decides whether a chunk size
+        or a workspace plan is viable."""
+        with self._lock:
+            if self.closed:
+                return []
+            inspect = getattr(self.execution, "memory_per_rank", None)
+            return [] if not callable(inspect) else list(inspect())
 
     def close(self):
         with self._lock:

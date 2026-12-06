@@ -177,6 +177,7 @@ struct RankEngine {
     std::unique_ptr<q::Resources> resources;
     DeviceBuffer logits_buffer, selected_buffer;
     DeviceBuffer previous_replay_storage;
+    std::size_t tp_slot_bytes = 0;   // 2 BF16 TP communication slots, this rank
     std::optional<GdnReplayRecords> previous_replay;
     bool replay_commit_pending = false;
     std::size_t fused_replay_rounds = 0;
@@ -569,9 +570,22 @@ struct RankEngine {
         plan->persistent.context_bytes = mtp_start + slots * mtp_slot_bytes;
         const size_t output_bytes = size_t(max_outputs) *
             (size_t(profile->config.text.vocab_size) + profile->config.text.hidden_size) * 2;
+        // The TP communication slots are sized by the same max_tp_tokens the
+        // allocator below uses (two BF16 slots per rank). They were absent from
+        // this budget, so check_budget saw a figure 2 * hidden * max_tp_tokens * 2
+        // smaller than what startup actually allocates: 160 MiB per rank at
+        // chunk 8192 with hidden 5120, i.e. most of the headroom on a 22 GB card.
+        const int max_tp_tokens = std::max({chunk, slots * std::max(depth + 1, 1), 1});
+        // hidden is assigned further down; read the config directly so this
+        // budget sees the same value the allocator will.
+        tp_slot_bytes = tp_size > 1
+            ? std::size_t(2) * std::size_t(profile->config.text.hidden_size) *
+                  std::size_t(max_tp_tokens) * 2
+            : 0;
         const auto base_bytes = plan->persistent.bytes + plan->persistent.context_bytes +
-                                plan->workspace.capacity + output_bytes;
-        check_budget(base_bytes, depth ? "request state, workspace and MTP" : "request state and workspace");
+                                plan->workspace.capacity + output_bytes + tp_slot_bytes;
+        check_budget(base_bytes, depth ? "request state, workspace, TP slots and MTP"
+                                       : "request state, workspace and TP slots");
         const auto available = budget.allocation_available(device_memory_snapshot(device.device()));
         available_preparation_bytes = available > base_bytes ? available - base_bytes : 0;
         if (chunk >= kPackedBalancedDenseMinTokens) {
@@ -661,7 +675,6 @@ struct RankEngine {
         logits_buffer = DeviceBuffer(device.device(), size_t(max_outputs) * vocab * 2);
         selected_buffer = DeviceBuffer(device.device(), size_t(max_outputs) * hidden * 2);
         if (tp_size > 1) {
-            const int max_tp_tokens = std::max({chunk, slots * std::max(depth + 1, 1), 1});
             const std::size_t slot_bytes = std::size_t(hidden) * max_tp_tokens * 2;
             for (int s = 0; s < 2; ++s) {
                 tp_slot_buffers[s] = DeviceBuffer(device.device(), slot_bytes);
@@ -1921,6 +1934,7 @@ struct RankEngine {
         d["workspace_bytes"] = resources ? resources->workspace_storage.size() : 0;
         d["packed_balanced_scratch_bytes"] = packed_balanced_scratch;
         d["gdn_fused_replay_storage_bytes"] = previous_replay_storage.size();
+        d["tp_slot_bytes"] = tp_slot_bytes;
         d["gdn_fused_replay_rounds"] = fused_replay_rounds;
         d["persistent_bytes"] = resources
             ? resources->persistent.size() + previous_replay_storage.size() : 0;
@@ -2386,6 +2400,12 @@ std::map<std::string, std::size_t> PreparedRecipe::memory() const {
         for (const auto& [k, v] : m) d[k] += v;
     }
     return d;
+}
+std::vector<std::map<std::string, std::size_t>> PreparedRecipe::memory_per_rank() const {
+    std::vector<std::map<std::string, std::size_t>> out;
+    out.reserve(impl_->ranks.size());
+    for (const auto& r : impl_->ranks) out.push_back(r->memory());
+    return out;
 }
 std::map<std::string, std::string> PreparedRecipe::component_bindings() const {
     return impl_->ranks[0]->component_bindings();

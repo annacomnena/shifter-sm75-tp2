@@ -96,6 +96,10 @@ class PreparedRecipe {
     std::uintptr_t cuda_stream() const;
     std::map<std::string, double> timings() const;
     std::map<std::string, std::size_t> memory() const;
+    // Per-rank footprint. The summed view hides a single rank running out of
+    // room: with 19440 of 22528 MiB in use, ~3 GB of predicted headroom against
+    // 1075 MiB measured on GPU0, the aggregate is not what the allocator sees.
+    std::vector<std::map<std::string, std::size_t>> memory_per_rank() const;
     std::map<std::string, std::string> component_bindings() const;
     std::map<std::string, std::string> kernel_bindings() const;
     std::vector<std::string> execution_stages() const;
