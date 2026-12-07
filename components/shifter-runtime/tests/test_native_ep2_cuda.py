@@ -292,6 +292,29 @@ def test_real_p2p_matches_both_ranks(probe, tokens):
     np.testing.assert_array_equal(rank0, rank1)
 
 
+def test_qwen4_real_w8_contributions_p2p(probe):
+    """Opt-in transport regression using the native routed bank probe's output."""
+    import os
+    from pathlib import Path
+
+    prefix = os.environ.get("SHIFTER_QWEN4_EP2_OUTPUT_PREFIX")
+    if not prefix:
+        pytest.skip("set SHIFTER_QWEN4_EP2_OUTPUT_PREFIX to the native bank probe output prefix")
+    assert probe.peer_available(), "peer access is required for the Qwen4 EP2 probe"
+    tokens = 33
+    local0, local1 = (
+        np.fromfile(Path(f"{prefix}.{rank}"), dtype="<f4").reshape(tokens, HIDDEN)
+        for rank in (0, 1)
+    )
+    assert np.isfinite(local0).all() and np.isfinite(local1).all()
+    assert np.any(local0) and np.any(local1) and not np.array_equal(local0, local1)
+    for lhs, rhs in ((local0, local1), (local1, local0), (local0, -local1)):
+        expected = (lhs + rhs).view(np.uint32)
+        for output in probe.sum_p2p(lhs, rhs, HIDDEN, tokens):
+            actual = np.asarray(output).reshape(tokens, HIDDEN).view(np.uint32)
+            np.testing.assert_array_equal(actual, expected)
+
+
 def test_real_p2p_repeated_handshake_does_not_drift(probe):
     """Repeated reduces must keep advancing the sequence counters.
 

@@ -60,4 +60,10 @@ bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
 
 **GPU 验证暂停：** 两专家装填已通过；上面的新探针用 E=256、top-k=8 执行 routed 路径，每卡只拥有一个真实专家，其他测试路由由掩码排除。W8 生产路径只接受 A16Only。GPU 0 在同步时报告 `cudaErrorMisalignedAddress`，`safe_run.sh` 记录 203 条新增 Xid 日志并熔断（Xid 13 和 43）。未清除熔断，未重跑 GPU。
 
-源码审计发现 W8/A16 down kernel 跳过了非本卡专家的点积，却在写部分和时读取其输出 scale。已改成在读取 scale 前检查掩码，未拥有的专家直接写零。修复后经人工确认设备状态并解除熔断，同一 33-token 探针由 `safe_run.sh` 重跑，两张卡均正常输出，Xid 日志计数 203 → 203（新增 0）。使用各自独立的 W8 artifact 解码权重，以 CPU FP32 计算 gate/up、SwiGLU、down 和路由系数。相对 L2 误差：rank 0 为 `2.95e-7`，rank 1 为 `3.01e-7`，两卡输出在主机求和后为 `2.99e-7`。这验证了固定路由下两个真实专家的 W8/A16 本卡贡献；NVLink 设备端归约、真实 top-k 路由和全量专家仍未验收。单卡完整 bank 对照仍受 W8 rank-3 布局限制。
+源码审计发现 W8/A16 down kernel 跳过了非本卡专家的点积，却在写部分和时读取其输出 scale。已改成在读取 scale 前检查掩码，未拥有的专家直接写零。修复后经人工确认设备状态并解除熔断，同一 33-token 探针由 `safe_run.sh` 重跑，两张卡均正常输出，Xid 日志计数 203 → 203（新增 0）。使用各自独立的 W8 artifact 解码权重，以 CPU FP32 计算 gate/up、SwiGLU、down 和路由系数。相对 L2 误差：rank 0 为 `2.95e-7`，rank 1 为 `3.01e-7`，两卡输出在主机求和后为 `2.99e-7`。这验证了固定路由下两个真实专家的 W8/A16 本卡贡献。单卡完整 bank 对照仍受 W8 rank-3 布局限制。
+
+## NVLink FP32 归约
+
+`test_qwen4_real_w8_contributions_p2p` 通过 `SHIFTER_QWEN4_EP2_OUTPUT_PREFIX` 读入上面的两份真实本卡输出，并重新上传至两张卡。现有 EP2 探针调用原生 `p2p_sum_contribution_f32` 在两张卡间求和。原顺序、交换 rank 输入和反号三组测试中，每张卡的 67,584 个 FP32 结果均与对应 NumPy 求和逐位相同。EP2 测试文件 24 项通过，`safe_run.sh` 确认新增 Xid 为 0。
+
+这是对真实贡献数据的独立传输回归；尚未验证同一次生产 MoE 调用中的设备端接线、真实 top-k 路由和完整 256 专家。
