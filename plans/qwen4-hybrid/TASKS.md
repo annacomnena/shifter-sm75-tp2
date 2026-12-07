@@ -194,3 +194,4 @@ threshold = 6*sqrt(energy/K)
 | FUSE-02d | TextRun 接 HC/PLE（residual → 4 流）| FUSE-feature-sink | **待做**（7 处；`finish()` 同类冲突未处理）| — |
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |
+| FUSE-finish | Qwen4 的 finish 语义（无 final_norm）| FUSE-feature-sink | **PASS（判定）**（★ Qwen4 无 final_norm（checkpoint 实测）；★ 自洽验算第 4 次：HC 参数漏顶端 mixer 4,202,496；★ hc_mix 几何通用）| `REPORTS/FUSE-FINISH-SEMANTICS.md` |
