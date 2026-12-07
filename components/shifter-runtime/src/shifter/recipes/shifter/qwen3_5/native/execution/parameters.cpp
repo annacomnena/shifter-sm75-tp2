@@ -289,7 +289,11 @@ Parameters::Parameters(const ModelShard& source, std::shared_ptr<const ModelProf
     const auto& w        = model.definition().weights();
     text.token_embedding = native_weight(model.weight(w.text.token_embedding).view);
     text.output_head     = prepare.linear(w.text.output_head_use);
-    text.final_norm      = prepare.tensor(w.text.final_norm);
+    if (w.text.hyper_connection_mixer) {
+        text.hyper_connection_mixer = prepare.hyper_connection(*w.text.hyper_connection_mixer);
+    } else {
+        text.final_norm = prepare.tensor(w.text.final_norm);
+    }
     text.layers.reserve(w.text.layers.size());
     for (std::size_t i = 0; i < w.text.layers.size(); ++i) {
         text.layers.push_back(with_context("text/layers/" + std::to_string(i),

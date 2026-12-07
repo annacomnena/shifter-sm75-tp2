@@ -11,6 +11,7 @@
 #include "shifter/recipes/types/cuda/native/core/device.h"
 #include "shifter/recipes/types/cuda/native/core/platform.h"
 #include "shifter/native/include/shifter_native/ops/gated_delta_net.h"
+#include "shifter/native/include/shifter_native/ops/gated_residual.h"
 #include "shifter/native/include/shifter_native/ops/candidate_selector.h"
 #include "shifter/native/include/shifter_native/ops/context_kv_materialize.h"
 #include "shifter/native/include/shifter_native/ops/dynamic_grouped_conv.h"
@@ -224,6 +225,11 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
                 scratch(layout, moe::workspace_bytes(p.math, ops::MoeEpilogue::AddResidual,
                                                      first, last));
             }
+        }
+        if (const auto& hc = config.hyper_connection) {
+            scratch(layout, ops::qwen4_final_mix_workspace_bytes(
+                                dimension(config.hidden_size), dimension(hc->count),
+                                dimension(hc->lowrank), first, last));
         }
         if (!plan.causal_scoring && !plan.output_workspace_bytes) {
             linear_scratch(layout, profile.text.output_head, first, last);

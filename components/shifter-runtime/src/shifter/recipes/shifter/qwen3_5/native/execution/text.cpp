@@ -382,13 +382,24 @@ void TextRun::finish() {
                          {inputs_.cache_positions.data, bytes, inputs_.cache_positions.device},
                          view_.execution);
     }
-    Tensor hidden          = hidden_.view({residual_.ne[0], residual_.ne[1]});
-    const auto& parameters = view_.parameters;
-    ops::rmsnorm(residual_, parameters.text.final_norm,
-                 parameters.profile->config.text.rms_norm_eps, true, hidden, view_.execution);
+    const auto& text = view_.parameters.text;
+    const auto& config = view_.parameters.profile->config.text;
+    Tensor hidden = hidden_.view({dimension(config.hidden_size), residual_.ne[1]});
+    if (const auto& hc = config.hyper_connection) {
+        const auto& mixer = text.hyper_connection_mixer.value();
+        ops::qwen4_final_mix(residual_, mixer.norm, config.rms_norm_eps,
+                            {mixer.input_mix_down.weight, mixer.input_mix_up.weight},
+                            dimension(hc->count), view_.workspace, hidden, view_.execution);
+    } else {
+        ops::rmsnorm(residual_, text.final_norm, config.rms_norm_eps, true, hidden, view_.execution);
+    }
 }
 
 void TextRun::execute() {
+    const auto& config = view_.parameters.profile->config.text;
+    const auto& hc = config.hyper_connection;
+    if (hc && residual_.ne[0] != std::uint64_t(hc->count) * config.hidden_size)
+        throw std::invalid_argument("Qwen4 text execution requires a multi-stream residual");
     prefix();
     for (std::uint32_t layer = 0; layer < view_.parameters.text.layers.size(); ++layer) {
         mixer(layer);

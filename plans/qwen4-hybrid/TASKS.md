@@ -191,7 +191,7 @@ threshold = 6*sqrt(energy/K)
 | FUSE-02c | artifact 定义层（safetensors 名 → WeightId）| FUSE-02b | **PASS（定义层）**（36 项；★ key/value 宽度不对称是块的本质；★ conv 是 kernel 非矩阵（否则高 2048×）；★ 1-indexed 转换全文件 1 处）| `REPORTS/FUSE-02C.md` |
 | FUSE-02d 前置 | HC 的 4 流残差结构性分析 | FUSE-02c | **PASS（分析）**（★ residual 全层 [8192,T]，非"加两次计算"；★ PLE 在 4 流上加解释了 key/value 不对称；★ 7 处受影响，TP 宽度未定）| `REPORTS/FUSE-02D-ASSESSMENT.md` |
 | FUSE-feature-sink | HC 模式下的 feature sink：fail closed | FUSE-02d 前置 | **PASS**（41 项；★ 三层压缩无一有依据；★ `mixed` 是块输入不是层输出；★ 两道防线，guard 在 slice 前）| `REPORTS/FUSE-FEATURE-SINK.md` |
-| FUSE-02d | TextRun 接 HC/PLE（residual → 4 流）| FUSE-feature-sink | **待做**（7 处；`finish()` 同类冲突未处理）| — |
+| FUSE-02d | TextRun 接 HC/PLE（residual → 4 流）| FUSE-feature-sink | **部分完成**（`finish()` 已接，prefix、逐层 HC 和 PLE 待接）| — |
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |
-| FUSE-finish | Qwen4 的 finish 语义（无 final_norm）| FUSE-feature-sink | **PASS（判定）**（★ Qwen4 无 final_norm（checkpoint 实测）；★ 自洽验算第 4 次：HC 参数漏顶端 mixer 4,202,496；★ hc_mix 几何通用）| `REPORTS/FUSE-FINISH-SEMANTICS.md` |
+| FUSE-finish | Qwen4 的 finish 语义（无 final_norm）| FUSE-feature-sink | **PASS（SM75 算子）**（分组 norm + BF16 final mix，1/33 token 对拍）| `REPORTS/FUSE-FINISH-SEMANTICS.md` |

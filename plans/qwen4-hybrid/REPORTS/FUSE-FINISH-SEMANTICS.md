@@ -1,6 +1,6 @@
 # Qwen4 的 finish 语义 —— 无 final_norm
 
-状态：**判定完成**（推翻一条前提 + 修正一处预算）
+状态：**final mix 已实现并通过 SM75 算子对拍**
 依赖：FUSE-FEATURE-SINK
 
 ## 1. ★ 最重要：Qwen4 根本没有 final_norm
@@ -73,60 +73,18 @@ up       [8192, 256]       = 2,097,152
 | **全量** | **355,696,640** | **0.663 GiB** |
 
 **FUSE-03 的 338,821,120 少 4,202,496（0.0078 GiB）。**
-差异很小，但**记账口径错了**：那份报告说"80 sets"，而实际是 82 套（80 层内 + 1 文本顶端 + 1 MTP 顶端）。
+差异很小，但**记账口径错了**：那份报告说"80 sets"，另有 1 套文本顶端 mixer。MTP 自有 2 套层内 mixer 和 1 套顶端 mixer。
 
-## 6. `hc_mix` 对 Qwen4 几何通用（已核实）
+## 6. SM75 执行
 
-| 检查项 | 结果 |
-|---|---|
-| 尺寸来源 | `LinearProfile{n,k,policy}` → `w.n = profile.n`（**从权重推导**）|
-| 是否硬编码 2560/10240/324/320 | **否**（grep 零命中，只在文档注释里举例）|
-| workspace 查询 | `hc_mix_workspace_capacity_bytes(HcMixProfile...)` 提供 |
-| Qwen4 几何 | down `[256,8192]`、up `[8192,256]` → **可支持** |
+通用 profile 接口仍会进入 `mix/operands.cpp` 的固定几何校验。现有 `hc_mix` 只接受 hidden 2560、4 流、rank 320。Qwen4 的两组矩阵形状也超出了 `linear` 的 BF16 注册表。
 
-**`hc_mix` 不需要改。**
+`qwen4_final_mix` 复用 `bf16_matrix_product` 完成两次投影。它先对原始四流残差执行分组 offset RMSNorm，再执行 down、除以流数、SiLU、up、sigmoid 和流间均值，保留官方算子之间的 BF16 舍入。`finish()` 将 2048 宽的混合结果直接写入 hidden 输出。现有单流路径仍调用原有 RMSNorm。
 
-## 7. finish() 的正确实现（供 FUSE-02d）
+顶端 mixer 的三个 BF16 权重来自文本参数装填。运行时和 workspace 规划使用同一缓冲区布局。2048 token 时，normalized 和 gate 各占 32 MiB，down 占 1 MiB，合计 65 MiB，四流残差和输出另计。
 
-```cpp
-void TextRun::finish() {
-    if (config.hyper_connection) {
-        // Qwen4: hc_mix(normalized[8192]) -> sample_hidden[2048]
-        //       hc_norm 已在 hc_mix 内部使用
-        //       无 final_norm
-        hc_mix(normalized, HcFinalMixWeights{down,up}, workspace, hidden_, ...);
-    } else {
-        // Qwen3.5: 原样
-        rmsnorm(residual_, text.final_norm, eps, true, hidden_);
-    }
-}
-```
+## 7. 验证与剩余工作
 
-**`use_combine=False` 对应 `HcFinalMixWeights`**（只有 down/up，无 `block_inject`），
-正是 FUSE-02/02c 说的"无块可注入"。
-
-## 8. 结果
-
-| 项 | 值 |
-|---|---|
-| 全套 | **1314 passed, 26 skipped, 0 failed**（本任务仅文档）|
-| `final_norm` 在 Qwen4 | **不存在**（checkpoint 实测）|
-| HC 参数修正 | 338,821,120 → **343,023,616**（文本）|
-| `hc_mix` 几何 | **通用**，无需改 |
-| 新增 Xid | **0** |
-
-## 9. 已补（本任务续）
-
-- `TextWeights::hyper_connection_mixer`（optional）
-- `TextParameters::hyper_connection_mixer`（optional）
-- `bind_text`：`final_norm` 与 mixer **二选一**（非先后）
-- `RegionBindings::hc_final_mix`（`HcFinalMix` 显式类型，因重载）
-
-## 10. 遗留
-
-| 项 | 说明 |
-|---|---|
-| **FUSE-03 报告的原始数字** | 未回改那份报告本体，修正记在 TASKS 与本报告 |
-| **`finish()` 的实现** | 语义已定，代码未写（FUSE-02d）|
-| `hc_mix` 的 workspace 容量 | `hc_mix_workspace_capacity_bytes` 存在，未接入 workspace 规划 |
-| 顶端 mixer 的 4 流 → 2048 | `finish` 需 `normalized[8192]` 的输入，即层末的 combine 输出 |
+- `_cuda` 完整构建通过。
+- SM75 上用 checkpoint 几何和合成 BF16 权重跑 1 token 与 33 token，两个结果均通过 PyTorch 数值对拍。完整 runtime 回归为 1324 项通过、26 项跳过。GPU 测试由 `safe_run.sh` 执行，新增 Xid 为 0。
+- 当前 `TextRun` 在四流残差未就位时提前报错。FUSE-02d 仍需完成 prefix 展开、逐层 HC 注入、PLE 状态与执行，以及相应的常驻 workspace 规划。完整 Qwen4 prefill、decode 和 PPL/KL 尚未验证。

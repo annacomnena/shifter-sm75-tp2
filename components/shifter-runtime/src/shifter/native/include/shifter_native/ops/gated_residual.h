@@ -85,6 +85,15 @@ struct HcFinalMixWeights {
     Weight up;   // BF16 Contiguous [10240,320], row=s*2560+d.
 };
 
+// Grouped offset RMSNorm and final mix for Qwen4's flattened [hidden*streams, tokens]
+// residual. The output is [hidden, tokens]. All operands and scratch are disjoint.
+void qwen4_final_mix(const Tensor& residual, const Tensor& norm, float eps,
+                     const HcFinalMixWeights& weights, int streams, MemoryArena& workspace,
+                     Tensor& output, CudaExecutionView execution);
+
+[[nodiscard]] std::size_t qwen4_final_mix_workspace_bytes(int hidden, int streams, int rank,
+                                                         int first, int last);
+
 struct HcMixProfile {
     LinearProfile down_injection, up;
 };
