@@ -60,4 +60,4 @@ bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
 
 **GPU 验证暂停：** 两专家装填已通过；上面的新探针用 E=256、top-k=8 执行 routed 路径，每卡只拥有一个真实专家，其他测试路由由掩码排除。W8 生产路径只接受 A16Only。GPU 0 在同步时报告 `cudaErrorMisalignedAddress`，`safe_run.sh` 记录 203 条新增 Xid 日志并熔断（Xid 13 和 43）。未清除熔断，未重跑 GPU。
 
-源码审计发现 W8/A16 down kernel 跳过了非本卡专家的点积，却在写部分和时读取其输出 scale。已改成在读取 scale 前检查掩码，未拥有的专家直接写零。SM75 `shifter_native_ops` 编译通过，修复尚未在 GPU 上验证。单卡完整 bank 对照仍受 W8 rank-3 布局限制；本卡贡献对拍和跨卡归约尚未完成。
+源码审计发现 W8/A16 down kernel 跳过了非本卡专家的点积，却在写部分和时读取其输出 scale。已改成在读取 scale 前检查掩码，未拥有的专家直接写零。修复后经人工确认设备状态并解除熔断，同一 33-token 探针由 `safe_run.sh` 重跑，两张卡均正常输出，Xid 日志计数 203 → 203（新增 0）。使用各自独立的 W8 artifact 解码权重，以 CPU FP32 计算 gate/up、SwiGLU、down 和路由系数。相对 L2 误差：rank 0 为 `2.95e-7`，rank 1 为 `3.01e-7`，两卡输出在主机求和后为 `2.99e-7`。这验证了固定路由下两个真实专家的 W8/A16 本卡贡献；NVLink 设备端归约、真实 top-k 路由和全量专家仍未验收。单卡完整 bank 对照仍受 W8 rank-3 布局限制。
