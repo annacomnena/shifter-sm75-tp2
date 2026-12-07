@@ -55,7 +55,9 @@ c++ -std=c++20 -O2 -I "$src" -I components/shifter-runtime/third_party \
   -L /usr/local/cuda-13.0/lib64 -lcudart \
   -Wl,-rpath,"$PWD/build-sm75/cuda/lib" -o /tmp/shifter-qwen4-ep2-probe
 bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
-  /tmp/shifter-qwen4-ep2-probe /path/to/bank.shiftr
+  /tmp/shifter-qwen4-ep2-probe /path/to/bank.shiftr /tmp/qwen4-routed
 ```
 
-这不是双卡数值验收：完整 bank 的单卡对照在装填时因 rank-3 形状被当前 W8 layout 拒绝。现有 grouped W8 算子也要求 E=256、top-k=8，不能把两专家装填探针当作生产算子测试。后续应构造符合生产路由几何的测试，并单独验证 grouped MoE、跨卡归约及真实参考输出。
+**GPU 验证暂停：** 两专家装填已通过；上面的新探针用 E=256、top-k=8 执行 routed 路径，每卡只拥有一个真实专家，其他测试路由由掩码排除。W8 生产路径只接受 A16Only。GPU 0 在同步时报告 `cudaErrorMisalignedAddress`，`safe_run.sh` 记录 203 条新增 Xid 日志并熔断（Xid 13 和 43）。未清除熔断，未重跑 GPU。
+
+源码审计发现 W8/A16 down kernel 跳过了非本卡专家的点积，却在写部分和时读取其输出 scale。已改成在读取 scale 前检查掩码，未拥有的专家直接写零。SM75 `shifter_native_ops` 编译通过，修复尚未在 GPU 上验证。单卡完整 bank 对照仍受 W8 rank-3 布局限制；本卡贡献对拍和跨卡归约尚未完成。

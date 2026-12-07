@@ -219,7 +219,9 @@ __global__ void channel_dn(const int* ids,const float* coeff,const float* beta,E
     #pragma unroll
     for (int j = 0; j < Rows; ++j) {
         const float sum = channel_sum(sums[j]);
-        if (!lane) partial[path][j] = sum * __bfloat162float(scales[(row + j) % 128]) * coefficient;
+        if (!lane) partial[path][j] = active
+            ? sum * __bfloat162float(scales[(row + j) % 128]) * coefficient
+            : 0.0f;
     }
  } else if(a8) {
   float values[Rows]={};
