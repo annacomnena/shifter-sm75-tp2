@@ -37,4 +37,25 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/quantization/qwen4_expert
 
 ## W8 专家 Bank 布局
 
-`tools/quantization/qwen4_expert_bank.py` 将同一层的专家 0、1 的 W8 对象合并。`gate_up` 为 `[2048,2048]`、4,263,936 B，顺序为 gate0、up0、gate1、up1；`down` 为 `[4096,512]`、2,138,112 B，顺序为 down0、down1。实际落盘后按专家切出的六个投影，与独立对象解码结果逐元素一致。这一步仅验证原生布局的 CPU 打包与读回，产物尚未绑定到 EP2 执行器。
+`tools/quantization/qwen4_expert_bank.py` 将同一层的专家 0、1 的 W8 对象合并。`gate_up` 为 `[2048,2048]`、4,263,936 B，顺序为 gate0、up0、gate1、up1；`down` 为 `[4096,512]`、2,138,112 B，顺序为 down0、down1。实际落盘后按专家切出的六个投影，与独立对象解码结果逐元素一致。这一步仅验证原生布局的 CPU 打包与读回。
+
+## 双卡 EP2 装填
+
+`qwen4_ep2_bank_probe.cpp` 通过原生 `select_weights`、`materialize` 和 `bind_selected_experts` 从同一个 bank 装填两个 rank。每卡实际上传 3,201,024 B、仅两个设备对象（本地 gate/up 和 down）；从设备回读的 ownership mask 分别为 `[1,0]`、`[0,1]`。`safe_run.sh` 验证通过，新增 Xid 为 0。
+
+```bash
+src=components/shifter-runtime/src
+c++ -std=c++20 -O2 -I "$src" -I components/shifter-runtime/third_party \
+  -I /usr/local/cuda-13.0/include \
+  components/shifter-runtime/tests/native/qwen4_ep2_bank_probe.cpp \
+  "$src/shifter/recipes/types/cuda/native/core/cpu/system.cpp" \
+  build-sm75/cuda/models/libshifter_native_model_loading.a \
+  build-sm75/cuda/artifact/libshifter_native_artifact.a \
+  -L build-sm75/cuda/lib -lshifter_native_ops -lshifter_native_core \
+  -L /usr/local/cuda-13.0/lib64 -lcudart \
+  -Wl,-rpath,"$PWD/build-sm75/cuda/lib" -o /tmp/shifter-qwen4-ep2-probe
+bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
+  /tmp/shifter-qwen4-ep2-probe /path/to/bank.shiftr
+```
+
+这不是双卡数值验收：完整 bank 的单卡对照在装填时因 rank-3 形状被当前 W8 layout 拒绝。现有 grouped W8 算子也要求 E=256、top-k=8，不能把两专家装填探针当作生产算子测试。后续应构造符合生产路由几何的测试，并单独验证 grouped MoE、跨卡归约及真实参考输出。
