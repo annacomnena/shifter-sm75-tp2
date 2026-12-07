@@ -92,6 +92,52 @@ void run_rank(const artifact::Reader& reader, const moe::BankDescription& bank, 
                        {resident.at(0).view(), {}}, routes, subset, epilogue,
                        output, arena, context.execution_view());
     context.synchronize();
+
+    // Zero router logits select IDs 0..7 with coefficients 1/8 and shared gate 1/2.
+    // Reuse this rank's expert matrices as a nonzero shared term for the fixture only.
+    constexpr auto control_rows = global_experts + 1;
+    DeviceBuffer control_buffer(device, control_rows * hidden * sizeof(std::uint16_t));
+    control_buffer.fill(0);
+    const auto control_geometry = weight_geometry(QType::BF16, QuantLayout::Contiguous,
+                                                   std::array<std::uint64_t, 2>{control_rows, hidden});
+    const WeightParent control{control_geometry, device,
+                               static_cast<const std::byte*>(control_buffer.data()), {}};
+    const auto matrix = [](const WeightParent& parent, std::uint64_t rows, std::uint64_t columns) {
+        return native_weight({{rows, columns}, {{&parent, 0, rows * columns}}});
+    };
+    const auto& entry = selected.experts.at(0).entries.at(0);
+    const ops::SwiGLUWeights shared{
+        {matrix(parents.at(request_ids.at(entry.gate_up).index), 2 * intermediate, hidden), policy},
+        {matrix(parents.at(request_ids.at(entry.down).index), hidden, intermediate), policy}};
+    const ops::MoeWeights complete_weights{matrix(control, control_rows, hidden),
+                                          {resident.at(0).view(), {}}, shared};
+    const ops::MoeProfile complete_profile{profile, ops::swiglu_profile(shared)};
+    DeviceBuffer complete_scratch(device, ops::topk_softmax_swiglu_moe_workspace_capacity_bytes(
+        complete_profile, subset.kind, epilogue, tokens, tokens));
+    DeviceBuffer complete_buffer(device, output_bytes);
+    MemoryArena complete_arena(complete_scratch.span());
+    Tensor complete_output(complete_buffer.span(), DType::FP32, {hidden, tokens});
+    ops::topk_softmax_swiglu_moe(Tensor(x.span(), DType::BF16, {hidden, tokens}), complete_profile,
+                                complete_weights, subset, epilogue, complete_output,
+                                complete_arena, context.execution_view());
+    context.synchronize();
+    std::vector<float> complete(hidden * tokens), routed(hidden * tokens);
+    complete_buffer.copy_to_host(complete.data(), output_bytes);
+    slot.copy_to_host(routed.data(), output_bytes);
+    double error = 0, magnitude = 0;
+    for (int t = 0; t < tokens; ++t) {
+        const double factor = 0.625 / (t % 2 == ordinal ? 0.75 : 0.25);
+        for (int i = t * hidden; i < (t + 1) * hidden; ++i) {
+            const double expected = routed[i] * factor;
+            const double delta = complete[i] - expected;
+            error += delta * delta;
+            magnitude += expected * expected;
+        }
+    }
+    check(magnitude > 0 && std::sqrt(error / magnitude) < 1e-5,
+          "complete W8 MoE FP32 output differs from routed reference");
+    std::cout << "GPU " << ordinal << ": complete W8 FP32 relative L2 "
+              << std::sqrt(error / magnitude) << '\n';
 }
 
 void enqueue_sum(const DeviceContext& context, int rank, DeviceBuffer& local, DeviceBuffer& peer,

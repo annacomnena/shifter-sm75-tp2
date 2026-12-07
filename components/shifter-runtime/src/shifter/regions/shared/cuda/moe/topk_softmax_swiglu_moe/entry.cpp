@@ -71,8 +71,8 @@ void topk_softmax_swiglu_moe(const Tensor& x, const MoeProfile& profile, const M
                              MemoryArena& workspace, CudaExecutionView execution,
                              const MoeExecutionHints& hints, bool expert_reuse) {
     const auto& shape = impl::shape_dispatch(profile);
-    if (destination.dtype != DType::BF16) {
-        throw std::invalid_argument("complete MoE requires BF16 destination");
+    if (destination.dtype == DType::FP32 && profile.routed.ffn.gate_up_type != QType::PQ_INT8_CHANNEL_BF16) {
+        throw std::invalid_argument("complete MoE FP32 destination requires the W8 channel profile");
     }
     detail::MoeOperands operands("topk_softmax_swiglu_moe", execution);
     const auto& p    = profile.routed;

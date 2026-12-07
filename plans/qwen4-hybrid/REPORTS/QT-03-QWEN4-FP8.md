@@ -71,3 +71,7 @@ bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
 `qwen4_ep2_bank_probe.cpp` 现在让每个 rank 的 `routed_swiglu` 直接写入本卡 P2P slot。仍保留每卡 MoE 完成后的同步以保证探针的权重与 scratch 生命周期；归约在同一条 rank stream 上提交，两张卡均提交归约后才同步并回读。两步之间没有贡献数据的主机回读或重新上传。复用上面的编译与运行命令，额外输出 `<prefix>.sum.0` 和 `<prefix>.sum.1`。
 
 在双 RTX 2080 Ti 上，33 token × 2048 通道的本卡输出各有 67,584 个值，与此前独立对拍的输出逐位一致；两个设备端归约结果也均与 NumPy FP32 求和逐位一致。`safe_run.sh` 确认新增 Xid 为 0（203 → 203）。这是两位真实 W8/A16 专家、固定路由的集成探针，不是 `TextRun` 的生产接线。真实 top-k、完整 256 专家和生产调用中的归约仍待验证。
+
+## 完整 MoE 算子的 W8 FP32 输出
+
+`topk_softmax_swiglu_moe` 的 W8 channel profile 支持 FP32 `Write`，供后续 EP2 归约使用。其他格式仍走 BF16，FP32 不支持 `AddResidual`。探针使用全零 router logits 检查 top-k 并列、未持有专家掩码和非零 shared 项。对照使用固定路由探针的同权重输出及已知系数（routed 1/8，shared 1/2）。33 token 下两卡相对 L2 分别为 `3.87e-8` 和 `3.73e-8`，`safe_run.sh` 检查新增 Xid 为 0。这一检查单独回读完整 MoE 输出，不等同于完整 MoE 的设备端归约。RankEngine 的双卡 MoE 入口仍未开启。
