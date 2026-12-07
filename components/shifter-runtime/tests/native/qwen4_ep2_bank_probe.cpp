@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "shifter/native/include/shifter_native/ops/p2p_allreduce.h"
 #include "shifter/recipes/shared/native/common/parallel_weights.h"
 #include "shifter/weights/native/reader.h"
 
@@ -14,14 +15,25 @@ using namespace shifter_native::models;
 namespace {
 constexpr int hidden = 2048, intermediate = 512, experts = 2;
 constexpr int global_experts = 256, top_k = 8, tokens = 33;
+constexpr std::size_t output_bytes = hidden * tokens * sizeof(float);
 
 void check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-void check_rank(const artifact::Reader& reader, const moe::BankDescription& bank, int ordinal,
-                const std::string& output_prefix) {
-    DeviceContext context(ordinal);
+void write_output(const DeviceBuffer& buffer, const std::string& name) {
+    std::vector<float> result(hidden * tokens);
+    buffer.copy_to_host(result.data(), output_bytes);
+    for (const auto value : result) check(std::isfinite(value), "non-finite routed output");
+    std::ofstream file(name, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(result.data()), output_bytes);
+    file.close();
+    check(bool(file), "failed to write routed output");
+}
+
+void run_rank(const artifact::Reader& reader, const moe::BankDescription& bank, int ordinal,
+              const DeviceContext& context, DeviceBuffer& slot) {
+    context.bind_to_current_thread();
     const auto device = context.device();
     const ExpertWeightPartition part{bank, {WeightId{0}, WeightId{1}, WeightId{2}},
                                      {{static_cast<std::uint32_t>(ordinal)}, {0, intermediate}}};
@@ -62,7 +74,7 @@ void check_rank(const artifact::Reader& reader, const moe::BankDescription& bank
         coefficients[t * top_k + 1] = 0.25f;
     }
     DeviceBuffer x(device, input.size() * 2), ri(device, sizeof(route_ids)),
-        rc(device, sizeof(coefficients)), y(device, hidden * tokens * sizeof(float));
+        rc(device, sizeof(coefficients));
     x.copy_from_host(input.data(), input.size() * 2);
     ri.copy_from_host(route_ids.data(), sizeof(route_ids));
     rc.copy_from_host(coefficients.data(), sizeof(coefficients));
@@ -75,18 +87,26 @@ void check_rank(const artifact::Reader& reader, const moe::BankDescription& bank
     DeviceBuffer scratch(device, ops::routed_swiglu_workspace_capacity_bytes(
         profile, subset.kind, DType::FP32, epilogue, tokens, tokens));
     MemoryArena arena(scratch.span());
-    Tensor output(y.span(), DType::FP32, {hidden, tokens});
+    Tensor output(slot.span(), DType::FP32, {hidden, tokens});
     ops::routed_swiglu(Tensor(x.span(), DType::BF16, {hidden, tokens}), profile,
                        {resident.at(0).view(), {}}, routes, subset, epilogue,
                        output, arena, context.execution_view());
     context.synchronize();
-    std::vector<float> result(hidden * tokens);
-    y.copy_to_host(result.data(), result.size() * sizeof(float));
-    for (const auto value : result) check(std::isfinite(value), "non-finite routed output");
-    std::ofstream file(output_prefix + "." + std::to_string(ordinal), std::ios::binary);
-    file.write(reinterpret_cast<const char*>(result.data()), result.size() * sizeof(float));
-    file.close();
-    check(bool(file), "failed to write routed output");
+}
+
+void enqueue_sum(const DeviceContext& context, int rank, DeviceBuffer& local, DeviceBuffer& peer,
+                 DeviceBuffer& seq, DeviceBuffer& peer_seq, DeviceBuffer& result) {
+    context.bind_to_current_thread();
+    ops::TpP2pState tp{};
+    tp.rank = rank;
+    tp.hidden_size = hidden;
+    tp.max_tokens = tokens;
+    tp.local_slots = {local.data(), nullptr};
+    tp.peer_slots = {peer.data(), nullptr};
+    tp.local_seq = static_cast<unsigned long long*>(seq.data());
+    tp.peer_seq = static_cast<const volatile unsigned long long*>(peer_seq.data());
+    Tensor out(result.span(), DType::FP32, {hidden, tokens});
+    ops::p2p_sum_contribution_f32(tp, 0, tokens, out, context.execution_view());
 }
 } // namespace
 
@@ -101,8 +121,34 @@ int main(int argc, char** argv) {
         const moe::BankDescription bank{
             {gu, describe_weight_bank(reader.geometry(gu), {0, experts, 2 * intermediate, 2 * intermediate})},
             {down, describe_weight_bank(reader.geometry(down), {0, experts, hidden, hidden})}};
-        check_rank(reader, bank, 0, argv[2]);
-        check_rank(reader, bank, 1, argv[2]);
+        for (int rank = 0; rank < 2; ++rank) {
+            int supported = 0;
+            CUDA_CHECK(cudaDeviceCanAccessPeer(&supported, rank, 1 - rank));
+            check(supported, "bidirectional CUDA peer access is required");
+            CUDA_CHECK(cudaSetDevice(rank));
+            const auto status = cudaDeviceEnablePeerAccess(1 - rank, 0);
+            if (status == cudaErrorPeerAccessAlreadyEnabled) (void)cudaGetLastError();
+            else CUDA_CHECK(status);
+        }
+        DeviceContext c0(0), c1(1);
+        DeviceBuffer slot0(c0.device(), output_bytes), slot1(c1.device(), output_bytes);
+        DeviceBuffer seq0(c0.device(), sizeof(unsigned long long)), seq1(c1.device(), sizeof(unsigned long long));
+        DeviceBuffer sum0(c0.device(), output_bytes), sum1(c1.device(), output_bytes);
+        const unsigned long long zero = 0;
+        seq0.copy_from_host(&zero, sizeof(zero));
+        seq1.copy_from_host(&zero, sizeof(zero));
+        run_rank(reader, bank, 0, c0, slot0);
+        run_rank(reader, bank, 1, c1, slot1);
+        // Enqueue both peer handshakes before synchronizing either stream.
+        enqueue_sum(c0, 0, slot0, slot1, seq0, seq1, sum0);
+        enqueue_sum(c1, 1, slot1, slot0, seq1, seq0, sum1);
+        c0.synchronize();
+        c1.synchronize();
+        const std::string prefix(argv[2]);
+        write_output(slot0, prefix + ".0");
+        write_output(slot1, prefix + ".1");
+        write_output(sum0, prefix + ".sum.0");
+        write_output(sum1, prefix + ".sum.1");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

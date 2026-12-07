@@ -66,4 +66,8 @@ bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
 
 `test_qwen4_real_w8_contributions_p2p` 通过 `SHIFTER_QWEN4_EP2_OUTPUT_PREFIX` 读入上面的两份真实本卡输出，并重新上传至两张卡。现有 EP2 探针调用原生 `p2p_sum_contribution_f32` 在两张卡间求和。原顺序、交换 rank 输入和反号三组测试中，每张卡的 67,584 个 FP32 结果均与对应 NumPy 求和逐位相同。EP2 测试文件 24 项通过，`safe_run.sh` 确认新增 Xid 为 0。
 
-这是对真实贡献数据的独立传输回归；尚未验证同一次生产 MoE 调用中的设备端接线、真实 top-k 路由和完整 256 专家。
+## 同一探针内的设备端归约
+
+`qwen4_ep2_bank_probe.cpp` 现在让每个 rank 的 `routed_swiglu` 直接写入本卡 P2P slot。仍保留每卡 MoE 完成后的同步以保证探针的权重与 scratch 生命周期；归约在同一条 rank stream 上提交，两张卡均提交归约后才同步并回读。两步之间没有贡献数据的主机回读或重新上传。复用上面的编译与运行命令，额外输出 `<prefix>.sum.0` 和 `<prefix>.sum.1`。
+
+在双 RTX 2080 Ti 上，33 token × 2048 通道的本卡输出各有 67,584 个值，与此前独立对拍的输出逐位一致；两个设备端归约结果也均与 NumPy FP32 求和逐位一致。`safe_run.sh` 确认新增 Xid 为 0（203 → 203）。这是两位真实 W8/A16 专家、固定路由的集成探针，不是 `TextRun` 的生产接线。真实 top-k、完整 256 专家和生产调用中的归约仍待验证。
