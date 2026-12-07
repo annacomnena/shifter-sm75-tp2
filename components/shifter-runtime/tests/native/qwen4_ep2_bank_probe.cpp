@@ -32,7 +32,7 @@ void write_output(const DeviceBuffer& buffer, const std::string& name) {
 }
 
 void run_rank(const artifact::Reader& reader, const moe::BankDescription& bank, int ordinal,
-              const DeviceContext& context, DeviceBuffer& slot) {
+              const DeviceContext& context, DeviceBuffer& slot, DeviceBuffer& complete_slot) {
     context.bind_to_current_thread();
     const auto device = context.device();
     const ExpertWeightPartition part{bank, {WeightId{0}, WeightId{1}, WeightId{2}},
@@ -94,7 +94,7 @@ void run_rank(const artifact::Reader& reader, const moe::BankDescription& bank, 
     context.synchronize();
 
     // Zero router logits select IDs 0..7 with coefficients 1/8 and shared gate 1/2.
-    // Reuse this rank's expert matrices as a nonzero shared term for the fixture only.
+    // Only rank 0 contributes a nonzero shared term; rank 1 uses a zero down matrix.
     constexpr auto control_rows = global_experts + 1;
     DeviceBuffer control_buffer(device, control_rows * hidden * sizeof(std::uint16_t));
     control_buffer.fill(0);
@@ -106,37 +106,56 @@ void run_rank(const artifact::Reader& reader, const moe::BankDescription& bank, 
         return native_weight({{rows, columns}, {{&parent, 0, rows * columns}}});
     };
     const auto& entry = selected.experts.at(0).entries.at(0);
+    const auto& down_parent = parents.at(request_ids.at(entry.down).index);
+    DeviceBuffer zero_down;
+    WeightParent shared_down = down_parent;
+    if (ordinal != 0) {
+        zero_down = DeviceBuffer(device, down_parent.geometry.bytes);
+        zero_down.fill(0);
+        shared_down.data = static_cast<const std::byte*>(zero_down.data());
+    }
     const ops::SwiGLUWeights shared{
         {matrix(parents.at(request_ids.at(entry.gate_up).index), 2 * intermediate, hidden), policy},
-        {matrix(parents.at(request_ids.at(entry.down).index), hidden, intermediate), policy}};
+        {matrix(shared_down, hidden, intermediate), policy}};
     const ops::MoeWeights complete_weights{matrix(control, control_rows, hidden),
                                           {resident.at(0).view(), {}}, shared};
     const ops::MoeProfile complete_profile{profile, ops::swiglu_profile(shared)};
     DeviceBuffer complete_scratch(device, ops::topk_softmax_swiglu_moe_workspace_capacity_bytes(
         complete_profile, subset.kind, epilogue, tokens, tokens));
-    DeviceBuffer complete_buffer(device, output_bytes);
     MemoryArena complete_arena(complete_scratch.span());
-    Tensor complete_output(complete_buffer.span(), DType::FP32, {hidden, tokens});
+    Tensor complete_output(complete_slot.span(), DType::FP32, {hidden, tokens});
     ops::topk_softmax_swiglu_moe(Tensor(x.span(), DType::BF16, {hidden, tokens}), complete_profile,
                                 complete_weights, subset, epilogue, complete_output,
                                 complete_arena, context.execution_view());
     context.synchronize();
-    std::vector<float> complete(hidden * tokens), routed(hidden * tokens);
-    complete_buffer.copy_to_host(complete.data(), output_bytes);
-    slot.copy_to_host(routed.data(), output_bytes);
+}
+
+void check_complete(const DeviceBuffer& slot, const DeviceBuffer& complete_slot,
+                    const DeviceBuffer& reference_slot, const DeviceBuffer& peer_reference_slot,
+                    int ordinal) {
+    std::vector<float> complete(hidden * tokens), routed(hidden * tokens), peer(hidden * tokens);
+    complete_slot.copy_to_host(complete.data(), output_bytes);
+    reference_slot.copy_to_host(routed.data(), output_bytes);
+    peer_reference_slot.copy_to_host(peer.data(), output_bytes);
     double error = 0, magnitude = 0;
     for (int t = 0; t < tokens; ++t) {
-        const double factor = 0.625 / (t % 2 == ordinal ? 0.75 : 0.25);
+        const double factor = (ordinal == 0 ? 0.625 : 0.125) / (t % 2 == ordinal ? 0.75 : 0.25);
+        const double peer_factor = (ordinal == 0 ? 0.125 : 0.625) / (t % 2 != ordinal ? 0.75 : 0.25);
         for (int i = t * hidden; i < (t + 1) * hidden; ++i) {
-            const double expected = routed[i] * factor;
+            const double expected = routed[i] * factor + peer[i] * peer_factor;
             const double delta = complete[i] - expected;
             error += delta * delta;
             magnitude += expected * expected;
         }
     }
+    std::vector<float> reduced_bytes(hidden * tokens);
+    slot.copy_to_host(reduced_bytes.data(), output_bytes);
+    for (std::size_t i = 0; i < complete.size(); ++i)
+        check(std::isfinite(complete[i]) && complete[i] == reduced_bytes[i],
+              "complete MoE sum differs between ranks");
     check(magnitude > 0 && std::sqrt(error / magnitude) < 1e-5,
-          "complete W8 MoE FP32 output differs from routed reference");
-    std::cout << "GPU " << ordinal << ": complete W8 FP32 relative L2 "
+          "complete W8 MoE FP32 sum differs from routed reference");
+    std::cout << "GPU " << ordinal << ": complete W8 FP32 sum relative L2 "
               << std::sqrt(error / magnitude) << '\n';
 }
 
@@ -183,18 +202,21 @@ int main(int argc, char** argv) {
         const unsigned long long zero = 0;
         seq0.copy_from_host(&zero, sizeof(zero));
         seq1.copy_from_host(&zero, sizeof(zero));
-        run_rank(reader, bank, 0, c0, slot0);
-        run_rank(reader, bank, 1, c1, slot1);
+        DeviceBuffer complete0(c0.device(), output_bytes), complete1(c1.device(), output_bytes);
+        run_rank(reader, bank, 0, c0, slot0, complete0);
+        run_rank(reader, bank, 1, c1, slot1, complete1);
         // Enqueue both peer handshakes before synchronizing either stream.
-        enqueue_sum(c0, 0, slot0, slot1, seq0, seq1, sum0);
-        enqueue_sum(c1, 1, slot1, slot0, seq1, seq0, sum1);
+        enqueue_sum(c0, 0, complete0, complete1, seq0, seq1, sum0);
+        enqueue_sum(c1, 1, complete1, complete0, seq1, seq0, sum1);
         c0.synchronize();
         c1.synchronize();
         const std::string prefix(argv[2]);
         write_output(slot0, prefix + ".0");
         write_output(slot1, prefix + ".1");
-        write_output(sum0, prefix + ".sum.0");
-        write_output(sum1, prefix + ".sum.1");
+        check_complete(sum1, sum0, slot0, slot1, 0);
+        check_complete(sum0, sum1, slot1, slot0, 1);
+        write_output(sum0, prefix + ".complete.sum.0");
+        write_output(sum1, prefix + ".complete.sum.1");
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

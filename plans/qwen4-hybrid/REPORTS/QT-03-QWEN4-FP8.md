@@ -75,3 +75,7 @@ bash tools/safe_run.sh --timeout 30 'Qwen4 real W8 EP2 placement' \
 ## 完整 MoE 算子的 W8 FP32 输出
 
 `topk_softmax_swiglu_moe` 的 W8 channel profile 支持 FP32 `Write`，供后续 EP2 归约使用。其他格式仍走 BF16，FP32 不支持 `AddResidual`。探针使用全零 router logits 检查 top-k 并列、未持有专家掩码和非零 shared 项。对照使用固定路由探针的同权重输出及已知系数（routed 1/8，shared 1/2）。33 token 下两卡相对 L2 分别为 `3.87e-8` 和 `3.73e-8`，`safe_run.sh` 检查新增 Xid 为 0。这一检查单独回读完整 MoE 输出，不等同于完整 MoE 的设备端归约。RankEngine 的双卡 MoE 入口仍未开启。
+
+## 完整 MoE 直接归约
+
+探针让完整 W8/A16 MoE 直接写入各卡的 FP32 P2P slot，再通过 NVLink 求和；中间没有贡献数据的主机回读或重新上传。固定输入下，全零 router 产生并列 top-k，rank 0 的共享项非零，rank 1 用零权重屏蔽共享项。33 token × 2048 通道的两卡归约结果逐元素相同，与按路由系数和单份共享项构造的参考相对 L2 为 `4.64e-8`。`safe_run.sh` 确认新增 Xid 为 0。复用上面的编译和执行命令，完整 MoE 的归约输出为 `<prefix>.complete.sum.0` 和 `<prefix>.complete.sum.1`。本次未验证归约后的残差相加，也未接入生产 `TextRun`。
