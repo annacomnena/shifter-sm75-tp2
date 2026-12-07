@@ -57,7 +57,8 @@ Geometry describe_profile(const ProjectionProfile& weights) {
     require(valid_linear_policy(a.policy), "invalid activation permission");
     if (!weights.second) {
         bool supported = (a.n == 96 && (a.k == 5120 || a.k == 2560)) ||
-                         (a.n == 48 && a.k == 5120) || (a.n == 64 && a.k == 2048);
+                         (a.n == 48 && a.k == 5120) ||
+                         ((a.n == 64 || a.n == 32) && a.k == 2048);
 #if SHIFTER_NATIVE_TARGET_SPARK
         supported = supported || (a.n == 48 && a.k == 2560);
 #endif

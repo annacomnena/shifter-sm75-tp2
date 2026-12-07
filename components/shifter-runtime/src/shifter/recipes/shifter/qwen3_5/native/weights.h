@@ -19,6 +19,9 @@ namespace shifter_native::models::qwen3_5 {
 struct AttentionWeights {
     WeightId query, key, gate, value;
     WeightId query_norm, key_norm, output;
+    // Present together only on Qwen4 full-attention layers. The compressed-key
+    // cache and incomplete-group tail are session state, not checkpoint objects.
+    WeightId index_qk_proj, index_q_norm, index_k_norm;
 };
 
 struct GdnWeights {

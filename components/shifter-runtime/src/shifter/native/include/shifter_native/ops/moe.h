@@ -157,7 +157,7 @@ void routed_swiglu(const Tensor& x, const RoutedSwiGLUProfile& profile,
 // Complete top-k-softmax routed SwiGLU plus sigmoid-gated shared SwiGLU, with the same routing,
 // expert and residual formulas above. TopK is selected globally, then restricted to subset without
 // renormalizing its coefficients. The local shared term is added exactly once. Destination is
-// BF16 [H,T], or FP32 [H,T] with Write for the W8 channel profile. Only selected routed
+// BF16 [H,T], or FP32 [H,T] with Write for channel integer profiles. Only selected routed
 // weights/index entries must be readable; None reads neither.
 // Only destination and caller scratch are mutated; they are mutually disjoint and overlap no
 // input. Hints affect cache warming only. CUDA Graph capture/replay is supported.

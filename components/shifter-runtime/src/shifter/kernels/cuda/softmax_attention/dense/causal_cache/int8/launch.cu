@@ -65,6 +65,8 @@ void execute_grouped(const Tensor& q, const Tensor& positions, float scale, Cach
         grouped_instance<CausalD256H24Kv4>(p, view, input, plan.partition, partial.view(), stream);
     else if (plan.query_heads == 16)
         grouped_instance<CausalD256H16Kv2>(p, view, input, plan.partition, partial.view(), stream);
+    else if (plan.query_heads == 8)
+        grouped_instance<CausalD256H8Kv1>(p, view, input, plan.partition, partial.view(), stream);
     else
         grouped_instance<CausalD256H12Kv2>(p, view, input, plan.partition, partial.view(), stream);
 }
@@ -104,6 +106,9 @@ void execute_parallel(const CausalAttentionOperands& p, Int8KvReadView cache,
     else if (plan.query_heads == 16)
         parallel_grouped<CausalD256H16Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), stream);
+    else if (plan.query_heads == 8)
+        parallel_grouped<CausalD256H8Kv1, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
+                                                                        partial.view(), stream);
     else
         parallel_grouped<CausalD256H12Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), stream);
@@ -121,6 +126,8 @@ void tiled(const CausalAttentionOperands& p, Int8KvReadView cache, cudaStream_t 
         invoke.template operator()<CausalD256H24Kv4>();
     else if (p.query_heads == 16)
         invoke.template operator()<CausalD256H16Kv2>();
+    else if (p.query_heads == 8)
+        invoke.template operator()<CausalD256H8Kv1>();
     else
         invoke.template operator()<CausalD256H12Kv2>();
 }

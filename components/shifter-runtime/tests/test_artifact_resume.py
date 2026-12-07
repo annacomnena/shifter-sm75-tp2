@@ -221,8 +221,8 @@ def test_resume_requires_the_staging_bytes():
     This is the defect the end-to-end attempt exposed: a journal that records
     progress but not *where the progress lives* makes the next run skip an object
     whose payload was already unlinked by abort(), producing a hole that finish()
-    then refuses. Losing staging must therefore clear the journal rather than
-    preserve it.
+    then refuses. Losing staging therefore rejects recovery and preserves the
+    journal so an operator can inspect the incomplete state.
     """
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "demo.shiftr"
@@ -234,17 +234,23 @@ def test_resume_requires_the_staging_bytes():
         with staging.open("ab") as handle:
             handle.write(b"\x01" * 16)
             handle.write(b"\x02" * 32)
-        artifact_resume.record_with_staging(journal, "a", 16, b"\x01" * 16, staging)
-        artifact_resume.record_with_staging(journal, "b", 32, b"\x02" * 32, staging)
+        artifact_resume.record_with_staging(
+            journal, "a", 16, b"\x01" * 16, staging, offset=0
+        )
+        artifact_resume.record_with_staging(
+            journal, "b", 32, b"\x02" * 32, staging, offset=16
+        )
 
         resumed = artifact_resume.begin_resume(target, planned)
         assert resumed.pending(planned) == []
         assert staging.exists()
 
-        # Now the staging file is gone, so every object must be redone.
+        # Now the staging file is gone, so resume must reject ambiguous progress
+        # and leave the journal available for inspection.
         staging.unlink()
-        after_loss = artifact_resume.begin_resume(target, planned)
-        assert after_loss.pending(planned) == ["a", "b"]
+        with pytest.raises(artifact_resume.ResumeError):
+            artifact_resume.begin_resume(target, planned)
+        assert artifact_resume.journal_path(target).exists()
 
 
 def test_clear_journal_removes_staging():
@@ -257,6 +263,75 @@ def test_clear_journal_removes_staging():
         artifact_resume.clear_journal(target)
         assert not staging.exists()
         assert not artifact_resume.journal_path(target).exists()
+
+
+def test_clear_journal_refuses_unowned_directory():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "artifact.shiftr"
+        user_directory = Path(tmp) / "not-staging"
+        user_directory.mkdir()
+        protected = user_directory / "keep.txt"
+        protected.write_text("keep")
+        journal = artifact_resume.Journal(
+            target=str(target), staging=str(user_directory), fingerprint={"x": 1}
+        )
+        artifact_resume.save_journal(journal)
+        with pytest.raises(artifact_resume.ResumeError):
+            artifact_resume.clear_journal(target)
+        assert protected.read_text() == "keep"
+
+
+def test_clear_journal_refuses_unowned_legacy_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "artifact.shiftr"
+        user_file = Path(tmp) / "keep.bin"
+        user_file.write_bytes(b"keep")
+        journal = artifact_resume.Journal(
+            target=str(target), staging=str(user_file), fingerprint={"x": 1}
+        )
+        artifact_resume.save_journal(journal)
+        with pytest.raises(artifact_resume.ResumeError):
+            artifact_resume.clear_journal(target)
+        assert user_file.read_bytes() == b"keep"
+        assert artifact_resume.journal_path(target).exists()
+
+
+def test_finish_resume_refuses_unowned_legacy_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "artifact.shiftr"
+        user_file = Path(tmp) / "keep.bin"
+        user_file.write_bytes(b"keep")
+        journal = artifact_resume.Journal(
+            target=str(target), staging=str(user_file), fingerprint={"x": 1}
+        )
+        artifact_resume.save_journal(journal)
+        with pytest.raises(artifact_resume.ResumeError):
+            artifact_resume.finish_resume(target)
+        assert user_file.read_bytes() == b"keep"
+        assert artifact_resume.journal_path(target).exists()
+
+
+def test_legacy_journal_with_objects_requires_fingerprint():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "artifact.shiftr"
+        journal = artifact_resume.Journal(target=str(target))
+        journal.record("a", 4, b"data")
+        artifact_resume.save_journal(journal)
+        with pytest.raises(artifact_resume.ResumeError):
+            artifact_resume.begin_resume(target, {"a": 4}, fingerprint={"new": 1})
+
+
+def test_object_staging_path_is_confined():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "artifact.shiftr"
+        staging = artifact_resume.objects_staging_path(target)
+        journal = artifact_resume.Journal(target=str(target), staging=str(staging))
+        for escaped in ("../escape", "/absolute", r"..\escape"):
+            name = artifact_resume.safe_object_name(escaped)
+            assert "/" not in name and "\\" not in name and name != ".."
+            artifact_resume.persist_object(journal, escaped, 1, b"x")
+            assert artifact_resume.read_staged_object(journal, escaped) == b"x"
+            assert not (Path(tmp) / "escape").exists()
 
 
 def test_journal_write_is_atomic():

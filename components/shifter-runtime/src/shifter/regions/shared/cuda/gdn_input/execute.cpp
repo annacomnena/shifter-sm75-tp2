@@ -1,6 +1,7 @@
 #include "shifter/recipes/types/cuda/native/core/platform.h"
 #include "shifter/kernels/cuda/linear/library/region.h"
 #include "shifter/kernels/cuda/linear/pquant/dispatch.h"
+#include "shifter/kernels/cuda/linear/projection/bf16/bf16_dispatch.h"
 #include "shifter/regions/shared/cuda/gdn_input/pquant.h"
 #include "shifter/regions/shared/cuda/gdn_input/execute.h"
 #include "shifter/regions/shared/cuda/gdn_input/projected_conv.h"
@@ -13,6 +14,25 @@ void launch_projection(const Tensor& x, const WeightOperands& weights, Projected
                        ProjectionPlan plan, const Scratch& scratch, cudaStream_t stream) {
     const auto& w = *weights.first;
     switch (weights.format) {
+    case Format::Bf16: {
+        Weight qkv_w          = w;
+        qkv_w.n               = out.qkv.ne[0];
+        qkv_w.shape[0]        = qkv_w.n;
+        qkv_w.padded_shape[0] = qkv_w.n;
+        qkv_w.payload_bytes   = std::uint64_t(qkv_w.n) * w.k * sizeof(std::uint16_t);
+        Tensor qkv_out        = out.qkv;
+        bf16_dispatch(x, qkv_w, qkv_out, weights.policy, stream);
+
+        Weight z_w          = w;
+        z_w.n               = out.z.ne[0];
+        z_w.shape[0]        = z_w.n;
+        z_w.padded_shape[0] = z_w.n;
+        z_w.qdata           = static_cast<const std::byte*>(w.qdata) + qkv_w.payload_bytes;
+        z_w.payload_bytes   = std::uint64_t(z_w.n) * w.k * sizeof(std::uint16_t);
+        Tensor z_out        = out.z;
+        bf16_dispatch(x, z_w, z_out, weights.policy, stream);
+        break;
+    }
     case Format::Library: case Format::LibraryPair: {
         const std::array<Tensor,2> outputs{out.qkv,out.z};
         library::execute(x,w,outputs,weights.policy,stream,0,0,weights.second?0:-1);

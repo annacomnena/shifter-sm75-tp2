@@ -119,11 +119,18 @@ void storage_dispatch(KvCacheStorage storage, PagedWriteInstance instance, const
     throw std::logic_error("KV write: unsupported storage");
 }
 
+// Matches layout.cuh D256Geometry<Heads> for TP-sharded kv_heads == 1 without modifying shared headers.
+struct D256Head1Geometry {
+    static constexpr int KVHeads = 1;
+};
+
 template <class Metadata>
 void geometry_dispatch(int heads, KvCacheStorage storage, PagedWriteInstance instance,
                        const WriteArguments& a, Metadata metadata, cudaStream_t stream) {
     if (heads == 4)
         storage_dispatch<D256Geometry<4>>(storage, instance, a, metadata, stream);
+    else if (heads == 1)
+        storage_dispatch<D256Head1Geometry>(storage, instance, a, metadata, stream);
     else
         storage_dispatch<D256Geometry<2>>(storage, instance, a, metadata, stream);
     CUDA_CHECK(cudaGetLastError());

@@ -45,8 +45,7 @@ void prepare_control_tokens(TextResources& resources, std::string_view text,
                             std::string_view close) {
     auto tokens = std::make_shared<const std::vector<TokenId>>(resources.tokenizer->encode(text));
     if (tokens->empty() || resources.tokenizer->decode(*tokens) != text ||
-        resources.tokenizer->decode(*tokens, {.skip_special_tokens = true}).find(close) ==
-            std::string::npos)
+        resources.tokenizer->decode(*tokens).find(close) == std::string::npos)
         throw std::invalid_argument("tokenizer cannot present the thinking control suffix");
     for (auto id : *tokens)
         if (std::find(resources.stop_token_ids.begin(), resources.stop_token_ids.end(), id) !=

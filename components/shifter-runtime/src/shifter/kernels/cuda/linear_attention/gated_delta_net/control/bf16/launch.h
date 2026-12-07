@@ -24,6 +24,8 @@ void launch_n48_k5120(const Inputs& in, GdnControlOutputs out, Plan plan, Scratc
                       CudaExecutionView execution);
 void launch_n64_k2048(const Inputs& in, GdnControlOutputs out, Plan plan, Scratch scratch,
                       CudaExecutionView execution);
+void launch_n32_k2048(const Inputs& in, GdnControlOutputs out, Plan plan, Scratch scratch,
+                      CudaExecutionView execution);
 void launch_n96_k2560(const Inputs& in, GdnControlOutputs out, Plan plan, Scratch scratch,
                       CudaExecutionView execution);
 void launch_n48_k2560(const Inputs& in, GdnControlOutputs out, Plan plan, Scratch scratch,
@@ -33,6 +35,8 @@ void launch_norm_n96_k5120(const Inputs& in, const Norm& norm, GdnControlOutputs
 void launch_norm_n48_k5120(const Inputs& in, const Norm& norm, GdnControlOutputs out, NormPlan plan,
                            cudaStream_t stream);
 bool launch_norm_n64_k2048(const Inputs& in, const Norm& norm, GdnControlOutputs out, NormPlan plan,
+                           Scratch scratch, CudaExecutionView execution);
+bool launch_norm_n32_k2048(const Inputs& in, const Norm& norm, GdnControlOutputs out, NormPlan plan,
                            Scratch scratch, CudaExecutionView execution);
 
 } // namespace shifter_native::ops::detail::gdn_control

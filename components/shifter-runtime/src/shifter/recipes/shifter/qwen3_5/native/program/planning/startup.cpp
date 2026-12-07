@@ -66,6 +66,11 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
         .kv_storage            = plan.kv_storage,
         .enable_mtp            = plan.features.mtp(),
         .kv_table_rows         = static_cast<std::int32_t>(plan.max_concurrency),
+        .indexer_layers        = config.indexer ? config.full_attention_layers : 0,
+        .indexer_compress_ratio =
+            config.indexer ? config.indexer->compress_ratio : 0,
+        .indexer_head_dim =
+            config.indexer ? dimension(config.indexer->head_dim) : 0,
     };
     spec.state_images = {
         .linear =
@@ -80,6 +85,23 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
             },
         .hidden = dimension(config.hidden_size),
     };
+    if (config.ple) {
+        const auto streams = config.hyper_connection ? config.hyper_connection->count : 1U;
+        spec.state_images.ple_conv = PleConvStateSpec{
+            .layers   = static_cast<std::uint32_t>(config.ple->layer_ids.size()),
+            .channels = dimension(config.hidden_size * streams),
+            .history  = dimension(config.ple->state_length()),
+        };
+    }
+    if (config.indexer) {
+        spec.state_images.indexer_tail = IndexerTailStateSpec{
+            .layers = config.full_attention_layers,
+            .max_concurrency = plan.max_concurrency,
+            .head_dim = dimension(config.indexer->head_dim),
+            .compress_ratio = dimension(config.indexer->compress_ratio),
+            .rotary_dim = dimension(config.rope_parameters->rotary_dim),
+        };
+    }
     if (plan.speculative_backend != SpeculativeBackend::None) {
         spec.replay_records = GdnReplayRecordSpec{
             .layers          = dimension(config.linear_attention_layers),
@@ -171,7 +193,41 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
                                  std::int32_t batch_size, std::int32_t min_width,
                                  std::int32_t max_width,
                                  ops::CausalAttentionExecutionEnvelope envelope) {
+        if (const auto& hc = config.hyper_connection) {
+            const auto hidden = dimension(config.hidden_size);
+            const auto wide   = dimension(config.hidden_size * hc->count);
+            matrix(layout, DType::BF16, wide, last);
+            {
+                auto prefix_scope = layout.scope();
+                matrix(layout, DType::BF16, hidden, last);
+            }
+        }
         for (const auto& block : profile.text.layers) {
+            if (block.ple && config.hyper_connection) {
+                auto ple_scope    = layout.scope();
+                const auto hidden = dimension(config.hidden_size);
+                const auto wide   = dimension(config.hidden_size * config.hyper_connection->count);
+                matrix(layout, DType::BF16, wide, last);
+                matrix(layout, DType::BF16, hidden, last);
+                matrix(layout, DType::BF16, wide, last);
+                matrix(layout, DType::BF16, wide, last);
+                matrix(layout, DType::I32, 1, batch_size);
+                matrix(layout, DType::I32, 1, batch_size);
+                matrix(layout, DType::I64, 1, 1);
+                matrix(layout, DType::I64, 1, 1);
+                linear_scratch(layout, block.ple->key_proj, first, last);
+                linear_scratch(layout, block.ple->value_proj, first, last);
+            }
+            std::optional<WorkspaceLayoutBuilder::Scope> hc_layer;
+            if (const auto& hc = config.hyper_connection) {
+                hc_layer.emplace(layout.scope());
+                const auto hidden = dimension(config.hidden_size);
+                matrix(layout, DType::BF16, hidden, last);
+                matrix(layout, DType::BF16, hidden, last);
+                matrix(layout, DType::FP32, dimension(hc->count), last);
+                scratch(layout, ops::qwen4_hc_mix_workspace_bytes(
+                                    hidden, dimension(hc->count), dimension(hc->lowrank), first, last));
+            }
             {
                 auto stage = layout.scope();
                 if (const auto* attention =
@@ -186,7 +242,11 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
                                          dimension(config.attention->num_key_value_heads)},
                                         plan.kv_storage, envelope, batch_size, min_width, max_width,
                                         plan.multiprocessor_count));
-                    add_scratch(layout, attention->output, first, last);
+                    if (config.hyper_connection) {
+                        linear_scratch(layout, attention->output, first, last);
+                    } else {
+                        add_scratch(layout, attention->output, first, last);
+                    }
                 } else {
                     const auto& gdn = std::get<execution::GdnProfile>(block.mixer);
                     (void)workspace::gdn_control(layout, config, last);
@@ -212,18 +272,25 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
                                     dimension(config.gdn->linear_num_value_heads), first, last));
                     }
                     (void)workspace::gdn_normalized_output(layout, config, last);
-                    add_scratch(layout, gdn.output, first, last);
+                    if (config.hyper_connection) {
+                        linear_scratch(layout, gdn.output, first, last);
+                    } else {
+                        add_scratch(layout, gdn.output, first, last);
+                    }
                 }
             }
             auto stage = layout.scope();
-            (void)workspace::post_mixer_hidden(layout, config, last);
+            if (!config.hyper_connection) {
+                (void)workspace::post_mixer_hidden(layout, config, last);
+            }
             if (const auto* dense = std::get_if<execution::DenseProfile>(&block.ffn)) {
                 scratch(layout, execution::dense_mlp_workspace_bytes(*dense, first, last,
                                                                      execution::DenseMlpUse::Text));
             } else {
                 const auto& p = std::get<execution::MoeLayerProfile>(block.ffn);
-                scratch(layout, moe::workspace_bytes(p.math, ops::MoeEpilogue::AddResidual,
-                                                     first, last));
+                const auto epilogue = config.hyper_connection ? ops::MoeEpilogue::Write
+                                                              : ops::MoeEpilogue::AddResidual;
+                scratch(layout, moe::workspace_bytes(p.math, epilogue, first, last, p.subset));
             }
         }
         if (const auto& hc = config.hyper_connection) {

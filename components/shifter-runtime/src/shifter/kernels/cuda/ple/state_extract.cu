@@ -11,13 +11,14 @@ struct ExtractArguments {
     const std::int64_t *source, *destination;
     const std::int32_t* accepted;
     std::int64_t before_column, record_column, record_batch, after_column;
+    int channels;
 };
 
 template <class Word>
 __global__ void extract_kernel(const __grid_constant__ ExtractArguments a) {
     constexpr int width = sizeof(Word) / 2;
     const int c         = (blockIdx.x * blockDim.x + threadIdx.x) * width;
-    if (c >= kChannels) return;
+    if (c >= a.channels) return;
     const int b = blockIdx.y, accepted = a.accepted[b];
     const auto* before = a.before + a.source[b] / 2 + c;
     auto* after        = a.after + a.destination[b] / 2 + c;
@@ -40,7 +41,7 @@ __global__ void extract_kernel(const __grid_constant__ ExtractArguments a) {
 template <class Word>
 void launch_extract(const ExtractArguments& args, int batch, cudaStream_t stream) {
     constexpr int threads = sizeof(Word) == 4 ? 128 : 256;
-    extract_kernel<Word><<<dim3(kChannels / 256, batch), threads, 0, stream>>>(args);
+    extract_kernel<Word><<<dim3(args.channels / 256, batch), threads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -62,6 +63,7 @@ void ple_state_extract(const ConstPleConvStateView& before, const PleConvRecordR
                        CudaExecutionView execution) {
     using namespace detail::ple;
     validate_extract(before, records, accepted, after, execution);
+    const int channels = before.history.field.tensor.shape[0];
     const ExtractArguments a{
         common::operand::state_field_base<const std::uint16_t>(before.history),
         static_cast<const std::uint16_t*>(records.values.data),
@@ -69,10 +71,11 @@ void ple_state_extract(const ConstPleConvStateView& before, const PleConvRecordR
         static_cast<const std::int64_t*>(before.history.records.byte_offsets.data),
         static_cast<const std::int64_t*>(after.history.records.byte_offsets.data),
         static_cast<const std::int32_t*>(accepted.data),
-        kChannels,
+        channels,
         records.values.nb[1] / 2,
         records.values.nb[2] / 2,
-        kChannels};
+        channels,
+        channels};
     select_extract(before.history, records.values, after.history)(a, accepted.ne[0],
                                                                   execution.stream());
 }

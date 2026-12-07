@@ -28,6 +28,12 @@ from artifact_resume import read_back, read_manifest, verify_manifest
 CODECS = {
     "int8-channel-v1": "pq_int8_channel_bf16",
     "sq4-g8-a1s1-v1": "pq_int4_g8_a1s1_bf16",
+    "sq5-g8-a1s1-v1": "pq_int5_g8_a1s1_bf16",
+}
+CODEC_BITS = {
+    "int8-channel-v1": 8,
+    "sq4-g8-a1s1-v1": 4,
+    "sq5-g8-a1s1-v1": 5,
 }
 LAYOUT = "pq_channel_m128_v1"
 
@@ -72,7 +78,7 @@ def decode_native(raw, spec, codec):
     core = raw[:geometry["code_bytes"]]
     if geometry["high_bytes"]:
         start = geometry["high_offset"]
-        core = pack_sq(core, raw[start:start + geometry["high_bytes"]], 4)
+        core = pack_sq(core, raw[start:start + geometry["high_bytes"]], CODEC_BITS[codec])
     scales = np.frombuffer(raw, dtype="<u2", offset=geometry["scale_offset"]).reshape(-1, 128 + columns)
     return QuantizedTensor(codec, spec.shape, core, scale_words=True,
                            scale_out=scales[:, :128].reshape(-1), scale_in=scales[:, 128:],

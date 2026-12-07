@@ -50,6 +50,9 @@ ExpertStorage allocate_token(Arena& arena, int tokens, bool shared, bool routed 
             out.channel_token_partials = static_cast<float*>(arena.alloc(
                 DType::FP32, {S::hidden, paths * std::min(tokens, kGroupedExpertTokenLimit)}).data);
         }
+    } else if (channel && shared) {
+        out.channel_token_inputs = arena.alloc_bytes(std::size_t(tokens)*2048,256).data;
+        out.channel_token_down_inputs = arena.alloc_bytes(std::size_t(tokens)*512,256).data;
     }
     if (channel_a16) {
         const int paths = int(routed) * S::top_k + int(shared);

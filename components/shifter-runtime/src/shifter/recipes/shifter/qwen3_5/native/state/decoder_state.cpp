@@ -59,6 +59,32 @@ DecoderStateLayout plan_decoder_state(LayoutBuilder& builder, const DecoderState
     layout.text_kv =
         plan_paged_kv_cache(builder, spec.full_attention_layers, spec.capacity, spec.kv_heads,
                             spec.attention_head_dim, spec.kv_storage, spec.kv_table_rows);
+    if (spec.indexer_layers) {
+        if (spec.indexer_compress_ratio == 0 || spec.indexer_head_dim <= 0) {
+            throw std::invalid_argument("Indexer KV geometry is invalid");
+        }
+        const std::uint32_t capacity =
+            (spec.capacity + spec.indexer_compress_ratio - 1) / spec.indexer_compress_ratio;
+        if (spec.indexer_head_dim != 128 || spec.kv_table_rows <= 0) {
+            throw std::invalid_argument("Indexer key-cache geometry is invalid");
+        }
+        KVPageGeometry page_geometry;
+        page_geometry.page_tokens = kPagedKVPageSize;
+        page_geometry.planes.reserve(spec.indexer_layers);
+        for (std::uint32_t layer = 0; layer < spec.indexer_layers; ++layer) {
+            page_geometry.planes.push_back({DType::BF16, spec.indexer_head_dim, 1, 256});
+        }
+        PagedKeyCacheLayout key;
+        key.pages = plan_kv_page_layout(page_geometry);
+        key.execution_tables = plan_kv_execution_tables(
+            builder, {.logical_page_capacity = page_count(capacity),
+                      .table_rows = spec.kv_table_rows});
+        key.layers = spec.indexer_layers;
+        key.max_context = capacity;
+        key.kv_heads = 1;
+        key.head_dim = spec.indexer_head_dim;
+        layout.indexer_kv = key;
+    }
     if (spec.enable_mtp) {
         layout.mtp_kv =
             plan_paged_kv_cache(builder, spec.mtp_layers, spec.capacity, spec.kv_heads,
@@ -92,6 +118,43 @@ PagedKVLayerView PagedKVCacheView::layer_view(std::uint32_t layer) const {
 
 PagedKVCacheView PagedKVCache::execution_view(std::int32_t row) const {
     return PagedKVCacheView(*this, execution_tables_.row(row));
+}
+
+PagedKeyCache::PagedKeyCache(MemorySpan arena, MemorySpan backing,
+                             const PagedKeyCacheLayout& layout)
+    : arena_(arena), pages_(layout.pages),
+      execution_tables_(backing, layout.execution_tables, arena, layout.pages.page_bytes),
+      layers_(layout.layers), max_context_(layout.max_context), kv_heads_(layout.kv_heads),
+      head_dim_(layout.head_dim) {
+    if (layers_ == 0 || pages_.planes.size() != static_cast<std::size_t>(layers_) ||
+        std::any_of(pages_.planes.begin(), pages_.planes.end(), [&](const auto& plane) {
+            return plane.tensor.dtype != DType::BF16 ||
+                   plane.tensor.shape[0] != head_dim_ || plane.tensor.shape[2] != 1;
+        })) {
+        throw std::invalid_argument("Paged key-cache layer plane inventory is inconsistent");
+    }
+}
+
+PagedKeyCacheView::PagedKeyCacheView(const PagedKeyCache& cache, Tensor page_offsets) noexcept
+    : cache_(&cache), page_offsets_(page_offsets) {}
+
+std::uint32_t PagedKeyCacheView::max_context() const noexcept {
+    return cache_ == nullptr ? 0 : cache_->max_context();
+}
+
+PagedPlaneView PagedKeyCacheView::layer_view(std::uint32_t layer) const {
+    if (cache_ == nullptr) { throw std::logic_error("Paged key-cache execution view is empty"); }
+    return cache_->layer_view(layer, page_offsets_);
+}
+
+PagedKeyCacheView PagedKeyCache::execution_view(std::int32_t row) const {
+    return PagedKeyCacheView(*this, execution_tables_.row(row));
+}
+
+PagedPlaneView PagedKeyCache::layer_view(std::uint32_t layer, Tensor page_offsets) const {
+    if (layer >= layers_) { throw std::out_of_range("Paged key-cache layer is out of range"); }
+    return PagedPlaneView{{arena_, page_offsets, pages_.geometry.page_tokens},
+                          pages_.planes.at(layer)};
 }
 
 PagedKVLayerView PagedKVCache::layer_view(std::uint32_t layer, Tensor page_offsets) const {
@@ -131,11 +194,20 @@ PagedKVBatchLayerView PagedKVCache::batch_layer_view(std::uint32_t layer) const 
 
 DecoderState::DecoderState(MemorySpan arena, MemorySpan backing, const DecoderStateLayout& layout)
     : text_kv(arena, backing, layout.text_kv) {
+    if (layout.indexer_kv) { indexer_kv.emplace(arena, backing, *layout.indexer_kv); }
     if (layout.mtp_kv) { mtp_kv.emplace(arena, backing, *layout.mtp_kv); }
 }
 
 PagedKVCache* DecoderState::mtp_cache() noexcept { return mtp_kv ? &*mtp_kv : nullptr; }
 
 const PagedKVCache* DecoderState::mtp_cache() const noexcept { return mtp_kv ? &*mtp_kv : nullptr; }
+
+PagedKeyCache* DecoderState::indexer_cache() noexcept {
+    return indexer_kv ? &*indexer_kv : nullptr;
+}
+
+const PagedKeyCache* DecoderState::indexer_cache() const noexcept {
+    return indexer_kv ? &*indexer_kv : nullptr;
+}
 
 } // namespace shifter_native::models::qwen3_5

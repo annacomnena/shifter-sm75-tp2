@@ -11,13 +11,13 @@
 | Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（config + 64,361 张量清单锁定；1 项遗留矛盾见下） | `REPORTS/Q4-00.md` |
 | BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
 | WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | **PASS**（20 项；8 项容量与实测 ±5%；TP1 22.84 GiB 超设备） | `REPORTS/WP-01.md` |
-| MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | TODO | |
+| MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | **AUDIT PASS**（冻结 config/alias/state 契约）/ **NOT IMPLEMENTED**（Qwen4 MTP weights/math/state） | `REPORTS/MTP-01.md` |
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | **PASS**（25 项差分对齐官方，抓 3 个静默 bug） | `REPORTS/QT-01.md` |
 | QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | **PASS**（真实 codec，确定性位精确，bpw 4.2578/5.2578/8.0078） | `REPORTS/QT-02.md` |
-| QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | **PASS**（18 项；中断→恢复 payload 一致且省 3/6 工作；manifest+dry-run） | `REPORTS/QT-03.md` |
+| QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | **PARTIAL / CPU pass**（artifact-resume 23 passed；CPU converter 10 passed；真实全模型转换、多文件恢复、C++ loader dry-run、GPU 消费未验收） | `REPORTS/QT-03.md` |
 | QT-03 实权重验证 | 官方 E4M3 FP8 → W8/W4 原生对象 | QT-03 | **PASS（单专家）**（3 个投影与官方 FP32 解码逐元素相同，6 个原生对象读回通过） | `REPORTS/QT-03-QWEN4-FP8.md` |
 | MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
-| MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | **PASS**（29 项 + sanitizer 0 errors；MoE 由 policy 决定 A8，非 token 数） | `REPORTS/MOE-02.md` |
+| MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | **PARTIAL**（真实双专家 production entry 有运行证据；独立 CPU oracle、affine bank、边界契约和生产 TextRun 未验收） | `REPORTS/MOE-02-PRODUCTION.md` |
 | MOE-03 | P codec tile decode + Grouped INT8 | MOE-02, QT-02 | **PASS**（14 项；A1S1+G8 共 6/6 位精确；G16 差异定性为 2^(bits-3) 真实差异） | `REPORTS/MOE-03.md` |
 | EP-01 | 物理 Bank 分片 / 双 offset / owned mask | MOE-01 | **PASS**（12 项 + sanitizer 0；分片比例 0.500 实测字节，7.98 GiB/卡） | `REPORTS/EP-01.md` |
 | EP-02 | Global Route + FP32 local sum + AR | EP-01, MOE-02 | **PASS**（CPU 参考 7/7、GPU 23 项含真实 NVLink 双线程握手、sanitizer 0） | `REPORTS/EP-02.md` |
@@ -31,7 +31,7 @@
 | PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | **PASS**（19 项；gather 125.5→38.3µs；预取 1.8×；cache 局部性 0.00/0.0017 判否） | `REPORTS/PLE-03.md` |
 | Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | **PASS**（28 项；官方 5.4e-7；跨 chunk/逐 token 位精确 0.0；prefix 尾部九列） | `REPORTS/Q4-02.md` |
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | **PASS**（25 项；6 个非直觉点；20KiB=10层；H8/KV1≠indexer） | `REPORTS/Q4-03.md` |
-| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **PASS（静态）**：真实 tokenizer、assembly、memory 1600MiB / **BLOCKED**：PPL/KL 需融合 kernel | `REPORTS/Q4-04.md` |
+| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **未验收 / BLOCKED**：仅有 tokenizer、assembly、静态 memory 证据；真实生成、PPL/KL 未验收；旧 1600 MiB 公式已过期 | `REPORTS/Q4-04.md` |
 | MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | **PASS**（26 项；判定 planner 为新；负结论 2048 只值 2.6%；收敛点 71494；位精确 0.0） | `REPORTS/MEM-01.md` |
 | MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | **PASS**（29 项；判定已有 attention/缺 indexer；12 vs 15 过准入；引用计数；rollback 恢复映射） | `REPORTS/MEM-02.md` |
 | INDEXER-KV | Indexer KV 布局 + D128 变换 + 组压缩 + append 接线 | MEM-02 | **PASS**：storage + dispatch 已接 / read 侧未做；★ 修正 indexer 8× 高估（25%→3.125%）| `REPORTS/INDEXER-KV.md`, `INDEXER-KV-WIRING.md` |
@@ -40,7 +40,8 @@
 | QSA-01a | expand_groups GPU + 稀疏 gather 等价性 | QSA-CONSUMER-CUDA | **PASS**（★ 全集==稠密 rtol=1e-12；★ 页查找已存在，稀疏只是换来源（比 BLOCKER 更乐观））| `REPORTS/QSA-01A.md` |
 | QSA-01b | sparse attention kernel | QSA-01a | **BLOCKER**（寻址模型不同：连续前缀 vs 稀疏选择集；`column_base` 标量需改指针；共享内存需重算）| `REPORTS/QSA-SPARSE-ATTENTION-BLOCKER.md` |
 | INDEXER-MASKED | Indexer valid-prefix 写入 | QSA-CONSUMER | **PASS**（26 项；判据 `max_count < width`；table stride 推导；keys-only 两路共享）| `REPORTS/INDEXER-MASKED.md` |
-| QSA-01 | SM75 sparse attention optimized | Q4-04 | **BLOCKER FIXED**：真因是 grouped `kArenaBytes=4*KeyTile*256`（KeyTile=64 时 =65536 零余量），非 tiled 的 Br/Bc；14 失败全修，1180 passed | `QSA-01-BLOCKER.md`, `QSA-01-FIX.md` |
+| QSA-01 | SM75 sparse attention optimized | Q4-04 | **PARTIAL**：dense grouped shared-memory blocker 已修，1180 passed；QSA sparse caller、官方 indexer、多 query/tail/cache 回滚未完成 | `REPORTS/QSA-PRODUCTION.md`, `QSA-01-FIX.md` |
+| INDEXER-TAIL | 主 RoPE cos/sin 同源消费 + 跨 chunk tail | INDEXER-KV | **PASS（tail 子阶段）**：CPU 24 passed；外部 GPU 5 passed + memcheck 0 errors；rotation bitwise 相等；尚未接生产 caller | `REPORTS/QSA-PRODUCTION.md` |
 | PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
 | QT-04 | 校准、敏感专家混合精度 | Q4-04 | TODO | |
@@ -192,7 +193,33 @@ threshold = 6*sqrt(energy/K)
 | FUSE-02c | artifact 定义层（safetensors 名 → WeightId）| FUSE-02b | **PASS（定义层）**（36 项；★ key/value 宽度不对称是块的本质；★ conv 是 kernel 非矩阵（否则高 2048×）；★ 1-indexed 转换全文件 1 处）| `REPORTS/FUSE-02C.md` |
 | FUSE-02d 前置 | HC 的 4 流残差结构性分析 | FUSE-02c | **PASS（分析）**（★ residual 全层 [8192,T]，非"加两次计算"；★ PLE 在 4 流上加解释了 key/value 不对称；★ 7 处受影响，TP 宽度未定）| `REPORTS/FUSE-02D-ASSESSMENT.md` |
 | FUSE-feature-sink | HC 模式下的 feature sink：fail closed | FUSE-02d 前置 | **PASS**（41 项；★ 三层压缩无一有依据；★ `mixed` 是块输入不是层输出；★ 两道防线，guard 在 slice 前）| `REPORTS/FUSE-FEATURE-SINK.md` |
-| FUSE-02d | TextRun 接 HC/PLE（residual → 4 流）| FUSE-feature-sink | **部分完成**（`finish()` 已接，prefix、逐层 HC 和 PLE 待接）| — |
+| FUSE-02d | TextRun 接 HC/PLE（residual → 4 流）| FUSE-feature-sink | **PARTIAL**：prefix、逐层 HC/PLE 接线已存在；端到端数值对拍未完成 | `REPORTS/FUSE-02D-ASSESSMENT.md` |
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |
 | FUSE-finish | Qwen4 的 finish 语义（无 final_norm）| FUSE-feature-sink | **PASS（SM75 算子）**（分组 norm + BF16 final mix，1/33 token 对拍）| `REPORTS/FUSE-FINISH-SEMANTICS.md` |
+
+## 2026-12-07 主审状态同步（CPU-only）
+
+本轮根据实际报告复核任务边界，不新增功能 PASS：
+
+- MTP-01：只冻结 checkpoint/config/alias/state 语义。Qwen4 MTP 权重、数学和
+  事务状态适配仍为 NOT IMPLEMENTED。已提交 prefix 的四路 HC residual 与主模型
+  最后一层 top mixer 前的 `previous_hidden_state` 属于持久条件。MTP mixer
+  `[T,8192]`、injection、top mixer `[T,2048]` 和 MoE hidden/HC 值属于
+  draft-round scratch，只在本轮结果或 pending branch 需要时保留。
+- QT-03：基础 writer/manifest/dry-run 契约与 CPU converter path 为
+  PARTIAL / CPU pass。`artifact-resume` 23 项和 Qwen4 CPU converter 10 项通过。
+  真实全模型转换、多文件恢复、C++ loader dry-run 与 GPU 消费仍未验收。
+- MOE-02：真实双专家 production entry 有运行证据，但独立 oracle、affine
+  bank、边界契约、P2P sanitizer 和生产 TextRun 未完成，整体为 PARTIAL。
+- QSA-01：dense grouped shared-memory 修复和回归通过，不代表 QSA sparse
+  attention 已实现。QSA sparse caller、官方 indexer、多 query/tail/cache
+  回滚仍未完成，生产入口为 PARTIAL。
+- Q4-04：真实 tokenizer、assembly、静态 memory 证据已有，但真实生成、PPL/KL
+  和端到端模型输出未验收。旧 1600 MiB 为历史 cache 公式，已随 keys-only
+  等口径变化过期。1320 MiB 只是特定 BF16 配置下的模型量级推导，不构成实测
+  peak。
+- FUSE-02d：TextRun prefix、逐层 HC/PLE 接线已存在，端到端数值尚未验收，
+  保持 PARTIAL。
+
+历史报告内容保留，以上状态以本轮复核报告为准。

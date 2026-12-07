@@ -54,4 +54,10 @@ void p2p_allreduce_residual_bf16(const TpP2pState& tp, int slot, std::int32_t to
 void p2p_sum_contribution_f32(const TpP2pState& tp, int slot, std::int32_t tokens,
                               Tensor& contribution, CudaExecutionView execution);
 
+/**
+ * Computes contribution[i] = BF16(FP32(local[i]) + FP32(peer[i])) without adding residual.
+ */
+void p2p_sum_contribution_bf16(const TpP2pState& tp, int slot, std::int32_t tokens,
+                               Tensor& contribution, CudaExecutionView execution);
+
 } // namespace shifter_native::ops

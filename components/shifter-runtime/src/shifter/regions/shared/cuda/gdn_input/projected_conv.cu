@@ -128,6 +128,12 @@ void dispatch(const Tensor& projected, const Tensor& conv_weight,
                                        key, value, publish, stream);
         return;
     }
+    if (projected.ne[0] == 4096 && query.ne[0] == 1024 && key.ne[0] == 1024 &&
+        value.ne[0] == 2048) {
+        launch<4096, 1024, 1024, 2048>(projected, conv_weight, state_read, valid_columns, query,
+                                       key, value, publish, stream);
+        return;
+    }
     throw std::invalid_argument("GDN projected-conv received an unregistered geometry");
 }
 

@@ -207,4 +207,94 @@ void p2p_sum_contribution_f32(const TpP2pState& tp, int slot, std::int32_t token
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+
+__launch_bounds__(256) __global__ void p2p_sum_contribution_bf16x8_kernel(
+    const uint4* __restrict__ local_ptr, const uint4* __restrict__ peer_ptr,
+    uint4* __restrict__ out, std::int64_t packs) {
+    const std::int64_t idx =
+        static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= packs) return;
+    const uint4 a = local_ptr[idx];
+    const uint4 b = peer_ptr[idx];
+    uint4 c{};
+    const auto* ha = reinterpret_cast<const __nv_bfloat162*>(&a);
+    const auto* hb = reinterpret_cast<const __nv_bfloat162*>(&b);
+    auto* hc       = reinterpret_cast<__nv_bfloat162*>(&c);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const float2 fa = __bfloat1622float2(ha[i]);
+        const float2 fb = __bfloat1622float2(hb[i]);
+        hc[i]           = __float22bfloat162_rn(make_float2(fa.x + fb.x, fa.y + fb.y));
+    }
+    out[idx] = c;
+}
+
+__global__ void p2p_sum_contribution_bf16_scalar_kernel(
+    const __nv_bfloat16* __restrict__ local_ptr,
+    const __nv_bfloat16* __restrict__ peer_ptr,
+    __nv_bfloat16* __restrict__ out, std::int64_t numel) {
+    const std::int64_t idx =
+        static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= numel) return;
+    out[idx] = __float2bfloat16_rn(__bfloat162float(local_ptr[idx]) +
+                                   __bfloat162float(peer_ptr[idx]));
+}
+
+} // namespace
+
+void p2p_sum_contribution_bf16(const TpP2pState& tp, int slot, std::int32_t tokens,
+                               Tensor& contribution, CudaExecutionView execution) {
+    if (!tp.enabled()) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: TP state disabled");
+    }
+    if (slot < 0 || slot > 1) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: invalid ping-pong slot");
+    }
+    if (tokens < 0 || tokens > tp.max_tokens) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: tokens exceed P2P buffer capacity");
+    }
+    if (tokens == 0) return;
+    if (contribution.dtype != DType::BF16 || contribution.ne[0] != tp.hidden_size ||
+        contribution.ne[1] != tokens || contribution.ne[2] != 1 || contribution.ne[3] != 1) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: invalid contribution shape or dtype");
+    }
+    if (contribution.device != execution.device() || !contribution.is_contiguous() ||
+        !contribution.data) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: invalid contribution storage");
+    }
+    const void* local_ptr = tp.local_slots[slot];
+    const void* peer_ptr  = tp.peer_slots[slot];
+    if (!local_ptr || !peer_ptr) {
+        throw std::invalid_argument("p2p_sum_contribution_bf16: null P2P slot buffer");
+    }
+
+    const cudaStream_t stream = execution.stream();
+    p2p_sync_kernel<<<1, 1, 0, stream>>>(tp.local_seq, tp.peer_seq);
+    CUDA_CHECK(cudaGetLastError());
+
+    const std::int64_t numel      = static_cast<std::int64_t>(tp.hidden_size) * tokens;
+    constexpr std::int64_t kBlock = 256;
+    const auto is_aligned_16      = [](const void* p) {
+        return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0U;
+    };
+    if ((numel % 8) == 0 && is_aligned_16(local_ptr) && is_aligned_16(peer_ptr) &&
+        is_aligned_16(contribution.data)) {
+        const std::int64_t packs = numel / 8;
+        const std::int64_t grid  = std::min<std::int64_t>(
+            (packs + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_sum_contribution_bf16x8_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const uint4*>(local_ptr), static_cast<const uint4*>(peer_ptr),
+            static_cast<uint4*>(contribution.data), packs);
+    } else {
+        const std::int64_t grid = std::min<std::int64_t>(
+            (numel + kBlock - 1) / kBlock, std::numeric_limits<int>::max());
+        p2p_sum_contribution_bf16_scalar_kernel<<<static_cast<unsigned>(grid), kBlock, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(local_ptr),
+            static_cast<const __nv_bfloat16*>(peer_ptr),
+            static_cast<__nv_bfloat16*>(contribution.data), numel);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace shifter_native::ops

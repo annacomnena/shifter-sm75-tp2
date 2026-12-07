@@ -1,4 +1,5 @@
 target_sources(shifter_native_ops PRIVATE
+  "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/indexer/indexer_tail.cu"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/relative/relative_attention.cu"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/plain/softmax_attention.cpp"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/causal_cache/causal_softmax_attention.cpp"

@@ -61,12 +61,14 @@ std::span<const Route> routes(Geometry geometry, bool norm = false) {
     if (norm) {
         if (geometry.heads == 48 && geometry.input_rows == 5120) return kNormN96K5120;
         if (geometry.heads == 24 && geometry.input_rows == 5120) return kNormN48K5120;
-        if (geometry.heads == 32 && geometry.input_rows == 2048) return kNormN64K2048;
+        if ((geometry.heads == 32 || geometry.heads == 16) && geometry.input_rows == 2048)
+            return kNormN64K2048;
         throw std::invalid_argument("gdn_control: unsupported norm geometry");
     }
     if (geometry.heads == 48 && geometry.input_rows == 5120) return kN96K5120;
     if (geometry.heads == 24 && geometry.input_rows == 5120) return kN48K5120;
-    if (geometry.heads == 32 && geometry.input_rows == 2048) return kN64K2048;
+    if ((geometry.heads == 32 || geometry.heads == 16) && geometry.input_rows == 2048)
+        return kN64K2048;
     if (geometry.heads == 48 && geometry.input_rows == 2560) return routes_n96_k2560();
 #if SHIFTER_NATIVE_TARGET_SPARK
     if (geometry.heads == 24 && geometry.input_rows == 2560) return routes_n48_k2560();

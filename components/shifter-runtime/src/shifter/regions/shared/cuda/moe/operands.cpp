@@ -40,8 +40,8 @@ void validate_expert_profile(const RoutedSwiGLUProfile& p) {
                     f.down_type == QType::PQ_INT8_CHANNEL_BF16 &&
                     f.gate_up_layout == QuantLayout::PquantChannelM128 &&
                     f.down_layout == QuantLayout::PquantChannelM128 &&
-                    f.gate_up_policy == LinearPolicy::A16Only &&
-                    f.down_policy == LinearPolicy::A16Only,
+                    valid_linear_policy(f.gate_up_policy) &&
+                    valid_linear_policy(f.down_policy),
                 "routed SwiGLU: unsupported INT8 channel profile");
         return;
     }

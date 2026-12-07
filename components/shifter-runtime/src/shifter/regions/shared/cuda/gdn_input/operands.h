@@ -5,7 +5,7 @@
 
 namespace shifter_native::ops::detail::gdn_input {
 
-enum class Format { Library, LibraryPair, PquantPair, PquantInt8 };
+enum class Format { Bf16, Library, LibraryPair, PquantPair, PquantInt8 };
 
 struct Geometry {
     std::int32_t input_rows;

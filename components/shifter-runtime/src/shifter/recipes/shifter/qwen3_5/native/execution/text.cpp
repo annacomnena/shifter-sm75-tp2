@@ -12,7 +12,13 @@
 #include "shifter/native/include/shifter_native/ops/indexing.h"
 #include "shifter/native/include/shifter_native/ops/linear_add.h"
 #include "shifter/native/include/shifter_native/ops/rmsnorm.h"
+#include "shifter/native/include/shifter_native/ops/gated_residual.h"
+#include "shifter/native/include/shifter_native/ops/gdn_control.h"
+#include "shifter/native/include/shifter_native/ops/ple.h"
 #include "shifter/native/include/shifter_native/ops/sigmoid_mul.h"
+#include "shifter/recipes/shifter/qwen3_5/native/state/state_image.h"
+
+#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -109,7 +115,11 @@ TextRun::TextRun(TextExecutionView execution, TextInputs inputs, TextStateUpdate
                 throw std::invalid_argument("Main feature layer is outside the model");
         features_ = *features;
     }
-    residual_ = view_.workspace.alloc(DType::BF16, {channels, columns});
+    const auto residual_channels =
+        config.hyper_connection
+            ? dimension(config.hidden_size * config.hyper_connection->count)
+            : channels;
+    residual_ = view_.workspace.alloc(DType::BF16, {residual_channels, columns});
     // A hyper-connected model keeps hc_count residual streams, so the residual is
     // hc_count times wider than hidden_size once FUSE-02d lands. The feature sink's
     // contract -- hidden_size rows per layer -- was written for a single-stream model,
@@ -129,6 +139,21 @@ TextRun::TextRun(TextExecutionView execution, TextInputs inputs, TextStateUpdate
 }
 
 void TextRun::prefix() {
+    const auto& config = view_.parameters.profile->config.text;
+    if (const auto& hc = config.hyper_connection) {
+        auto scope = view_.workspace.scope();
+        Tensor emb = view_.workspace.alloc(DType::BF16, {dimension(config.hidden_size), residual_.ne[1]});
+        if (inputs_.input_embeddings) {
+            const auto& embedding = *inputs_.input_embeddings;
+            copy_bytes_async({emb.data, emb.bytes(), emb.device},
+                             {embedding.data, embedding.bytes(), embedding.device}, view_.execution);
+        } else {
+            ops::embedding(inputs_.ids.view({residual_.ne[1]}),
+                           view_.parameters.text.token_embedding, emb, view_.execution);
+        }
+        ops::qwen4_hc_expand(emb, static_cast<int>(hc->count), residual_, view_.execution);
+        return;
+    }
     if (inputs_.input_embeddings) {
         const auto& embedding = *inputs_.input_embeddings;
         copy_bytes_async({residual_.data, residual_.bytes(), residual_.device},
@@ -139,7 +164,8 @@ void TextRun::prefix() {
     }
 }
 
-void TextRun::attention(const BlockParameters& block, std::uint32_t compact_layer) {
+void TextRun::attention(const BlockParameters& block, std::uint32_t compact_layer,
+                        const Tensor* hc_input, Tensor* hc_output) {
     auto& work        = view_.workspace;
     const auto cuda   = view_.execution;
     const auto& cfg   = view_.parameters.profile->config.text;
@@ -153,8 +179,10 @@ void TextRun::attention(const BlockParameters& block, std::uint32_t compact_laye
     const auto kv     = dimension(attn.num_key_value_heads);
 
     const auto projection = workspace::text_attention_projection(work, cfg, tokens);
-    Tensor normalized     = projection.hidden;
-    ops::rmsnorm(residual_, block.input_norm, cfg.rms_norm_eps, true, normalized, cuda);
+    Tensor normalized     = hc_input ? *hc_input : projection.hidden;
+    if (!hc_input) {
+        ops::rmsnorm(residual_, block.input_norm, cfg.rms_norm_eps, true, normalized, cuda);
+    }
     Tensor query = projection.query;
     Tensor gate  = projection.gate;
     Tensor key   = projection.key;
@@ -183,7 +211,15 @@ void TextRun::attention(const BlockParameters& block, std::uint32_t compact_laye
     ops::sigmoid_mul(gate, a, cuda);
     const auto& regions = view_.regions ? *view_.regions : default_regions();
     Tensor a_flat       = a.view({dimension(attn.query_width()), tokens});
-    if (view_.tp && view_.tp->enabled()) {
+    if (hc_output) {
+        if (view_.tp && view_.tp->enabled()) {
+            Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
+            regions.projections.linear(a_flat, p.output.weight, partial, p.output.policy, work, cuda);
+            ops::p2p_sum_contribution_bf16(*view_.tp, 0, tokens, *hc_output, cuda);
+        } else {
+            regions.projections.linear(a_flat, p.output.weight, *hc_output, p.output.policy, work, cuda);
+        }
+    } else if (view_.tp && view_.tp->enabled()) {
         Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
         regions.projections.linear(a_flat, p.output.weight, partial, p.output.policy, work, cuda);
         ops::p2p_allreduce_residual_bf16(*view_.tp, 0, tokens, residual_, cuda);
@@ -192,7 +228,8 @@ void TextRun::attention(const BlockParameters& block, std::uint32_t compact_laye
     }
 }
 
-void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer) {
+void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer,
+                  const Tensor* hc_input, Tensor* hc_output) {
     auto& work           = view_.workspace;
     const auto cuda      = view_.execution;
     const auto& cfg      = view_.parameters.profile->config.text;
@@ -210,10 +247,14 @@ void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer) {
     const auto* replay   = std::get_if<ReplayRecords>(&update_);
 
     const auto control = workspace::gdn_control(work, cfg, tokens);
-    Tensor h           = control.hidden;
+    Tensor h           = hc_input ? *hc_input : control.hidden;
     Tensor g           = control.g;
     Tensor beta        = control.beta;
-    (view_.regions ? *view_.regions : default_regions()).gdn_control(residual_, block.input_norm, cfg.rms_norm_eps, p, h, g, beta, work, cuda);
+    if (hc_input) {
+        ops::gdn_control_proj(*hc_input, p.control, p.a_log, p.dt_bias, {g, beta}, work, cuda);
+    } else {
+        (view_.regions ? *view_.regions : default_regions()).gdn_control(residual_, block.input_norm, cfg.rms_norm_eps, p, h, g, beta, work, cuda);
+    }
 
     const auto projection = workspace::gdn_projection(work, cfg, tokens);
     Tensor z              = projection.output_gate.view({dv, vh, tokens});
@@ -290,10 +331,22 @@ void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer) {
     }
 
     Tensor normalized = workspace::gdn_normalized_output(work, cfg, tokens).view({dv, vh, tokens});
-    ops::silu_gated_rmsnorm(o, p.norm, z, cfg.rms_norm_eps, normalized, cuda);
+    if (cfg.architecture == Architecture::Qwen4Moe) {
+        ops::sigmoid_gated_rmsnorm(o, p.norm, z, cfg.rms_norm_eps, normalized, cuda);
+    } else {
+        ops::silu_gated_rmsnorm(o, p.norm, z, cfg.rms_norm_eps, normalized, cuda);
+    }
     const auto& regions = view_.regions ? *view_.regions : default_regions();
     Tensor norm_flat    = normalized.view({dimension(gdn.value_width()), tokens});
-    if (view_.tp && view_.tp->enabled()) {
+    if (hc_output) {
+        if (view_.tp && view_.tp->enabled()) {
+            Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
+            regions.projections.linear(norm_flat, p.output.weight, partial, p.output.policy, work, cuda);
+            ops::p2p_sum_contribution_bf16(*view_.tp, 0, tokens, *hc_output, cuda);
+        } else {
+            regions.projections.linear(norm_flat, p.output.weight, *hc_output, p.output.policy, work, cuda);
+        }
+    } else if (view_.tp && view_.tp->enabled()) {
         Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
         regions.projections.linear(norm_flat, p.output.weight, partial, p.output.policy, work, cuda);
         ops::p2p_allreduce_residual_bf16(*view_.tp, 0, tokens, residual_, cuda);
@@ -309,6 +362,100 @@ ops::MoeExecutionHints TextRun::next_projection_hints(std::uint32_t layer) const
                : ops::MoeExecutionHints{};
 }
 
+void TextRun::ple(std::uint32_t layer, std::uint32_t compact_ple) {
+    const auto& config = view_.parameters.profile->config.text;
+    const auto& block  = view_.parameters.text.layers.at(layer);
+    if (!block.ple) return;
+    if (!config.ple || !config.hyper_connection) {
+        throw std::invalid_argument("PLE layer requires PLE and hyper-connection config");
+    }
+    if (std::holds_alternative<ReplayRecords>(update_)) {
+        throw std::invalid_argument("PLE is not yet supported with ReplayRecords");
+    }
+    if (!inputs_.ple_embeddings) {
+        throw std::invalid_argument("TextInputs::ple_embeddings is required for PLE layers");
+    }
+    if (!view_.state_images || !view_.state_images->has_ple_conv()) {
+        throw std::invalid_argument("TextExecutionView::state_images with PLE state is required");
+    }
+    const auto& ple_cfg   = *config.ple;
+    const auto& hc        = *config.hyper_connection;
+    const auto& p         = *block.ple;
+    const auto& regions   = view_.regions ? *view_.regions : default_regions();
+    const auto hidden     = dimension(config.hidden_size);
+    const auto streams    = dimension(hc.count);
+    const auto wide       = hidden * streams;
+    const auto embed      = dimension(ple_cfg.embed_dim);
+    const auto width      = inputs_.ids.ne[0];
+    const auto batch      = inputs_.ids.ne[1];
+    const auto tokens     = residual_.ne[1];
+    const auto ple_layers = static_cast<std::int64_t>(ple_cfg.layer_ids.size());
+
+    const Tensor& ple_src = *inputs_.ple_embeddings;
+    if (!ple_src.data || ple_src.device != residual_.device || ple_src.dtype != DType::BF16 ||
+        !ple_src.is_contiguous() || ple_src.ne[0] != embed || ple_src.ne[1] != width ||
+        ple_src.ne[2] != batch || (ple_src.ne[3] != 1 && ple_src.ne[3] != ple_layers)) {
+        throw std::invalid_argument("TextInputs::ple_embeddings has invalid shape or storage");
+    }
+    const std::size_t layer_bytes =
+        static_cast<std::size_t>(embed) * tokens * dtype_size(DType::BF16);
+    const std::size_t byte_offset =
+        ple_src.ne[3] == 1 ? 0 : static_cast<std::size_t>(compact_ple) * layer_bytes;
+    Tensor ple_emb(static_cast<char*>(ple_src.data) + byte_offset, residual_.device, DType::BF16,
+                   {embed, tokens});
+
+    auto scope          = view_.workspace.scope();
+    Tensor key_proj_out = view_.workspace.alloc(DType::BF16, {wide, tokens});
+    Tensor val_proj_out = view_.workspace.alloc(DType::BF16, {hidden, tokens});
+    Tensor gated        = view_.workspace.alloc(DType::BF16, {hidden, streams, width, batch});
+    Tensor conv_records = view_.workspace.alloc(DType::BF16, {wide, width, batch});
+    Tensor rec_offsets  = view_.workspace.alloc(DType::I32, {batch});
+    CUDA_CHECK(cudaMemsetAsync(rec_offsets.data, 0, rec_offsets.bytes(), view_.execution.stream()));
+
+    regions.projections.linear(ple_emb, p.key_proj.weight, key_proj_out, p.key_proj.policy,
+                               view_.workspace, view_.execution);
+    regions.projections.linear(ple_emb, p.value_proj.weight, val_proj_out, p.value_proj.policy,
+                               view_.workspace, view_.execution);
+
+    Tensor valid_cols = inputs_.valid_columns;
+    if (!valid_cols.data) {
+        valid_cols = view_.workspace.alloc(DType::I32, {batch});
+        const std::int32_t valid_width = static_cast<std::int32_t>(width);
+        std::vector<std::int32_t> host_valid(static_cast<std::size_t>(batch), valid_width);
+        CUDA_CHECK(cudaMemcpyAsync(valid_cols.data, host_valid.data(), valid_cols.bytes(),
+                                   cudaMemcpyHostToDevice, view_.execution.stream()));
+    }
+    Tensor dev_src_offsets = inputs_.state_source_offsets;
+    Tensor dev_dst_offsets = inputs_.state_destination_offsets;
+    if (const auto* seq = std::get_if<SequenceUpdate>(&update_);
+        seq && (!dev_src_offsets.data || dev_src_offsets.device != residual_.device)) {
+        dev_src_offsets = view_.workspace.alloc(DType::I64, {1});
+        dev_dst_offsets = view_.workspace.alloc(DType::I64, {1});
+        CUDA_CHECK(cudaMemcpyAsync(dev_src_offsets.data, &seq->source_offset, sizeof(std::int64_t),
+                                   cudaMemcpyHostToDevice, view_.execution.stream()));
+        CUDA_CHECK(cudaMemcpyAsync(dev_dst_offsets.data, &seq->destination_offset,
+                                   sizeof(std::int64_t), cudaMemcpyHostToDevice,
+                                   view_.execution.stream()));
+    }
+
+    Tensor res_4d = residual_.view({hidden, streams, width, batch});
+    ops::PleProjectionView proj{key_proj_out.view({hidden, streams, width, batch}),
+                                val_proj_out.view({hidden, width, batch})};
+    ops::PleGateParameters gate_params{p.norm_key, p.norm_query, p.norm_conv, config.rms_norm_eps};
+    ops::PleBatchView batch_view{valid_cols};
+    ops::PleConvRecordWindowView rec_win{conv_records, rec_offsets};
+
+    regions.ple_gate(proj, res_4d, gate_params, batch_view, rec_win, gated, view_.execution);
+
+    StateFieldView src_state = view_.state_images->ple_conv(compact_ple, dev_src_offsets);
+    StateFieldView dst_state = view_.state_images->ple_conv(compact_ple, dev_dst_offsets);
+    ops::ple_conv_add(res_4d, gated, p.conv_kernel, batch_view,
+                      ops::ConstPleConvStateView(src_state), rec_win, res_4d, view_.execution);
+    ops::ple_state_extract(ops::ConstPleConvStateView(src_state),
+                           ops::PleConvRecordReadView{conv_records, valid_cols}, valid_cols,
+                           ops::PleConvStateView{dst_state}, view_.execution);
+}
+
 void TextRun::mixer(std::uint32_t layer) {
     const auto& config  = view_.parameters.profile->config.text;
     const auto& block   = view_.parameters.text.layers.at(layer);
@@ -320,6 +467,30 @@ void TextRun::mixer(std::uint32_t layer) {
         full ? nvtx::Category::Attention : nvtx::Category::Gdn, layer);
     auto scope         = view_.workspace.scope();
     const auto compact = config.compact_layer_indices[layer];
+    if (const auto& hc = config.hyper_connection) {
+        if (!block.attn_hyper_connection) {
+            throw std::invalid_argument(
+                "Attention hyper_connection weights missing on hyper-connected layer");
+        }
+        const auto& attn_hc = *block.attn_hyper_connection;
+        const auto tokens   = residual_.ne[1];
+        Tensor mixed =
+            view_.workspace.alloc(DType::BF16, {dimension(config.hidden_size), tokens});
+        Tensor block_out =
+            view_.workspace.alloc(DType::BF16, {dimension(config.hidden_size), tokens});
+        Tensor inject = view_.workspace.alloc(DType::FP32, {dimension(hc->count), tokens});
+        ops::qwen4_hc_mix(residual_, attn_hc.norm, config.rms_norm_eps,
+                          attn_hc.input_mix_down.weight, attn_hc.input_mix_up.weight,
+                          attn_hc.block_inject, static_cast<int>(hc->count), view_.workspace, mixed,
+                          inject, view_.execution);
+        if (full)
+            attention(block, compact, &mixed, &block_out);
+        else
+            gdn(block, compact, &mixed, &block_out);
+        ops::qwen4_hc_combine(block_out, inject, static_cast<int>(hc->count), residual_,
+                              view_.execution);
+        return;
+    }
     if (full)
         attention(block, compact);
     else
@@ -327,21 +498,56 @@ void TextRun::mixer(std::uint32_t layer) {
 }
 
 void TextRun::post_mixer(std::uint32_t layer) {
-    const auto& config = view_.parameters.profile->config.text;
-    const auto& block  = view_.parameters.text.layers.at(layer);
+    const auto& config  = view_.parameters.profile->config.text;
+    const auto& block   = view_.parameters.text.layers.at(layer);
+    const auto& regions = view_.regions ? *view_.regions : default_regions();
     nvtx::ScopedRange range(is_sequence(update_) ? nvtx::Name::PrefillPostMixer
                                                  : nvtx::Name::VerifyPostMixer,
                             nvtx::Category::PostMixer, layer);
     auto scope = view_.workspace.scope();
+    if (const auto& hc = config.hyper_connection) {
+        if (!block.mlp_hyper_connection) {
+            throw std::invalid_argument(
+                "MLP hyper_connection weights missing on hyper-connected layer");
+        }
+        const auto& mlp_hc = *block.mlp_hyper_connection;
+        const auto tokens  = residual_.ne[1];
+        Tensor mixed =
+            view_.workspace.alloc(DType::BF16, {dimension(config.hidden_size), tokens});
+        Tensor block_out =
+            view_.workspace.alloc(DType::BF16, {dimension(config.hidden_size), tokens});
+        Tensor inject = view_.workspace.alloc(DType::FP32, {dimension(hc->count), tokens});
+        ops::qwen4_hc_mix(residual_, mlp_hc.norm, config.rms_norm_eps,
+                          mlp_hc.input_mix_down.weight, mlp_hc.input_mix_up.weight,
+                          mlp_hc.block_inject, static_cast<int>(hc->count), view_.workspace, mixed,
+                          inject, view_.execution);
+        const auto* parameters = std::get_if<moe::Parameters>(&block.ffn);
+        if (!parameters) {
+            throw std::invalid_argument("Dense MLP is unsupported on hyper-connected models");
+        }
+        if (view_.tp && view_.tp->enabled()) {
+            Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
+            regions.routed(mixed, *parameters, parameters->resident, ops::MoeEpilogue::Write,
+                           partial, view_.workspace, view_.execution, next_projection_hints(layer));
+            ops::p2p_sum_contribution_bf16(*view_.tp, 0, tokens, block_out, view_.execution);
+        } else {
+            regions.routed(mixed, *parameters, parameters->resident, ops::MoeEpilogue::Write,
+                           block_out, view_.workspace, view_.execution,
+                           next_projection_hints(layer));
+        }
+        ops::qwen4_hc_combine(block_out, inject, static_cast<int>(hc->count), residual_,
+                              view_.execution);
+        return;
+    }
     Tensor h   = workspace::post_mixer_hidden(view_.workspace, config, residual_.ne[1]);
     if (const auto* dense = std::get_if<DenseParameters>(&block.ffn)) {
-        (view_.regions ? *view_.regions : default_regions()).dense(residual_, *dense, residual_, DenseMlpUse::Text, view_.workspace, view_.execution,
-                  &block.post_attention_norm,&h,config.rms_norm_eps,
-                  &(view_.regions ? *view_.regions : default_regions()).projections, view_.tp);
+        regions.dense(residual_, *dense, residual_, DenseMlpUse::Text, view_.workspace,
+                      view_.execution, &block.post_attention_norm, &h, config.rms_norm_eps,
+                      &regions.projections, view_.tp);
     } else {
         ops::rmsnorm(residual_, block.post_attention_norm, config.rms_norm_eps, true, h, view_.execution);
         const auto& parameters = std::get<moe::Parameters>(block.ffn);
-        (view_.regions ? *view_.regions : default_regions()).routed(
+        regions.routed(
             h, parameters, parameters.resident, ops::MoeEpilogue::AddResidual, residual_,
             view_.workspace, view_.execution, next_projection_hints(layer));
     }
@@ -401,7 +607,11 @@ void TextRun::execute() {
     if (hc && residual_.ne[0] != std::uint64_t(hc->count) * config.hidden_size)
         throw std::invalid_argument("Qwen4 text execution requires a multi-stream residual");
     prefix();
+    std::uint32_t compact_ple = 0;
     for (std::uint32_t layer = 0; layer < view_.parameters.text.layers.size(); ++layer) {
+        if (view_.parameters.text.layers[layer].ple) {
+            ple(layer, compact_ple++);
+        }
         mixer(layer);
         post_mixer(layer);
         capture_features(layer);

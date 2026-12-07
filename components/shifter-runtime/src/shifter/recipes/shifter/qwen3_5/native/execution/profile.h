@@ -25,6 +25,7 @@ struct DenseProfile {
 struct MoeLayerProfile {
     ops::MoeProfile math;
     ExpertBankId bank;
+    ops::ExpertSubsetKind subset = ops::ExpertSubsetKind::All;
 };
 
 using FfnProfile = std::variant<DenseProfile, MoeLayerProfile>;
@@ -41,9 +42,14 @@ struct GdnProfile {
     ops::LinearProfile output;
 };
 
+struct PleProfile {
+    ops::LinearProfile key_proj, value_proj;
+};
+
 struct BlockProfile {
     std::variant<AttentionProfile, GdnProfile> mixer;
     FfnProfile ffn;
+    std::optional<PleProfile> ple;
 };
 
 struct TextProfile {

@@ -84,7 +84,12 @@ std::size_t ResourceLayout::pinned_bytes() const {
         const auto& table = cache.execution_tables.spec;
         return std::size_t(table.logical_page_capacity) * table.table_rows * sizeof(std::int64_t);
     };
+    const auto key_mapping_bytes = [](const PagedKeyCacheLayout& cache) {
+        const auto& table = cache.execution_tables.spec;
+        return std::size_t(table.logical_page_capacity) * table.table_rows * sizeof(std::int64_t);
+    };
     auto mapping = mapping_bytes(decoder.text_kv);
+    if (decoder.indexer_kv) mapping += key_mapping_bytes(*decoder.indexer_kv);
     if (decoder.mtp_kv) mapping += mapping_bytes(*decoder.mtp_kv);
     if (dflash && dflash->full) mapping += mapping_bytes(*dflash->full);
     const auto counts = token_counts ? std::size_t(frame.spec.public_tokens) *

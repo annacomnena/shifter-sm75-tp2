@@ -18,7 +18,7 @@ ProjectionPlan select_projection_plan(const WeightProfile& weights, std::int32_t
 ConvPlan select_conv_plan(const WeightProfile& weights, Batch batch) {
     ConvPlan plan{select_projection_plan(weights, batch.columns())};
     switch (weights.format) {
-    case Format::Library: case Format::LibraryPair: case Format::PquantPair: break;
+    case Format::Bf16: case Format::Library: case Format::LibraryPair: case Format::PquantPair: break;
     case Format::PquantInt8:
         if (!weights.signed_h512 && weights.geometry.input_rows==5120 && batch.rows == 1 && batch.tokens <= 3)
             plan.kernel = ConvKernel::PquantFused;

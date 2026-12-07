@@ -13,6 +13,10 @@
 #include <span>
 #include <variant>
 
+namespace shifter_native::models::qwen3_5 {
+class StateImageViews;
+}
+
 namespace shifter_native::models::qwen3_5::execution {
 
 struct TextExecutionView {
@@ -21,8 +25,9 @@ struct TextExecutionView {
     CudaExecutionView execution;
     const PagedKVCache& cache;
     LinearAttentionStateView& states;
-    const RegionBindings* regions = nullptr;
-    const ops::TpP2pState* tp     = nullptr;
+    const RegionBindings* regions        = nullptr;
+    const ops::TpP2pState* tp            = nullptr;
+    const StateImageViews* state_images  = nullptr;
 };
 
 // Contiguous ids/cache_positions I32 [W,B], RoPE positions I32 [W*B] or [W*B,3],
@@ -38,6 +43,7 @@ struct TextInputs {
     Tensor state_source_offsets;
     Tensor state_destination_offsets;
     std::optional<Tensor> input_embeddings;
+    std::optional<Tensor> ple_embeddings;
 };
 
 // SequenceUpdate publishes a complete B=1 sequence with the chunked recurrence; its sole
@@ -84,12 +90,15 @@ public:
 
 private:
     void prefix();
+    void ple(std::uint32_t layer, std::uint32_t compact_ple);
     void mixer(std::uint32_t layer);
     void post_mixer(std::uint32_t layer);
     void capture_features(std::uint32_t layer);
     void finish();
-    void attention(const BlockParameters&, std::uint32_t compact_layer);
-    void gdn(const BlockParameters&, std::uint32_t compact_layer);
+    void attention(const BlockParameters&, std::uint32_t compact_layer,
+                   const Tensor* hc_input = nullptr, Tensor* hc_output = nullptr);
+    void gdn(const BlockParameters&, std::uint32_t compact_layer,
+             const Tensor* hc_input = nullptr, Tensor* hc_output = nullptr);
     [[nodiscard]] ops::MoeExecutionHints next_projection_hints(std::uint32_t layer) const;
 
     TextExecutionView view_;

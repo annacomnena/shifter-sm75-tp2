@@ -229,6 +229,7 @@ ProjectionWeights prepare_gdn_control_proj_weights(const WeightInput& a, const W
     require(shape == matrix(b) && (shape == std::vector<std::uint64_t>{48, 5120} ||
                                    shape == std::vector<std::uint64_t>{24, 5120} ||
                                    shape == std::vector<std::uint64_t>{32, 2048} ||
+                                   shape == std::vector<std::uint64_t>{16, 2048} ||
                                    shape == std::vector<std::uint64_t>{48, 2560} ||
                                    shape == std::vector<std::uint64_t>{24, 2560}),
             "GDN control: unsupported A/B geometry");

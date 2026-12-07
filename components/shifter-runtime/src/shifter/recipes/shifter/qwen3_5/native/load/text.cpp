@@ -18,6 +18,20 @@ AttentionWeights bind_attention(Bindings& b, const TextConfig& config, const std
     out.query_norm = b.direct(p + "attention/query_norm", {a.head_dim});
     out.key_norm   = b.direct(p + "attention/key_norm", {a.head_dim});
     out.output     = b.parameter(p + "attention/output", {h, q}, {p + "attention/gated_output"});
+    if (config.indexer) {
+        const auto& indexer = *config.indexer;
+        out.index_qk_proj =
+            b.parameter(p + "attention/indexer/index_qk_proj",
+                        {indexer.projection_width(), h}, {p + "mixer_input"});
+        out.index_q_norm =
+            b.direct(p + "attention/indexer/q_layernorm", {indexer.head_dim});
+        out.index_k_norm =
+            b.direct(p + "attention/indexer/k_layernorm", {indexer.head_dim});
+    } else {
+        out.index_qk_proj = {};
+        out.index_q_norm  = {};
+        out.index_k_norm  = {};
+    }
     return out;
 }
 
@@ -125,12 +139,16 @@ PleWeights bind_ple(Bindings& b, const TextConfig& config, const std::string& p,
     out.norm_conv  = b.direct(p + "ple/norm_conv", {streams});
     // Depthwise conv as a kernel tensor: groups equals channels, so there is no mixing
     // across streams and the weight is [channels, 1, kernel] rather than a matrix.
-    out.conv_kernel = b.direct(p + "ple/conv1d", {streams, 1, ple.conv_kernel});
-    out.layer_multipliers = b.direct(p + "ple/layer_multipliers", {3});
-    out.embedding_shards.reserve(shard_count);
-    for (std::uint32_t shard = 0; shard < shard_count; ++shard) {
-        out.embedding_shards.push_back(
-            b.parameter(p + "ple/ngram_embedding/shard_" + std::to_string(shard), {}));
+    out.conv_kernel = b.direct(p + "ple/conv1d", {ple.conv_kernel, streams});
+    if (b.binder.contains(p + "ple/layer_multipliers")) {
+        out.layer_multipliers = b.direct(p + "ple/layer_multipliers", {3});
+    }
+    if (b.binder.contains(p + "ple/ngram_embedding/shard_0")) {
+        out.embedding_shards.reserve(shard_count);
+        for (std::uint32_t shard = 0; shard < shard_count; ++shard) {
+            out.embedding_shards.push_back(
+                b.parameter(p + "ple/ngram_embedding/shard_" + std::to_string(shard), {}));
+        }
     }
     return out;
 }
@@ -143,8 +161,10 @@ inline constexpr std::uint32_t kPleEmbeddingShards = 128;
 BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string& p,
                         MixerKind mixer, std::uint32_t layer_index) {
     BlockWeights out;
-    out.input_norm          = b.direct(p + "input_norm", {config.hidden_size});
-    out.post_attention_norm = b.direct(p + "post_attention_norm", {config.hidden_size});
+    if (!config.hyper_connection) {
+        out.input_norm          = b.direct(p + "input_norm", {config.hidden_size});
+        out.post_attention_norm = b.direct(p + "post_attention_norm", {config.hidden_size});
+    }
     if (mixer == MixerKind::FullAttention) {
         out.mixer = bind_attention(b, config, p);
     } else {

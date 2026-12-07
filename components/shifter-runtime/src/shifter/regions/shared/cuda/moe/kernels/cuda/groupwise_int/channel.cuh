@@ -82,7 +82,7 @@ __device__ inline void channel_h512(Value value,const __nv_bfloat16* signs,
  for(int i=0;i<K/256;++i)v[i]=shared[i*256+local];
 }
 template<bool Down,bool Dependent=false>
-__global__ void channel_token_quantize(const __nv_bfloat16* x,const float* act,const int* ids,ExpertMatrixDeviceView bank,ChannelMatrix shared,PquantA8Workspace a,int tokens,int4* groups) {
+__global__ void channel_token_quantize(const __nv_bfloat16* x,const float* act,const int* ids,ExpertMatrixDeviceView bank,ChannelMatrix shared,PquantA8Workspace a,int tokens,int4* groups,const int* mask,int member) {
  constexpr int K=Down?512:2048,Paths=Down?9:10;const int assignment=blockIdx.x,token=assignment/Paths,path=assignment%Paths;
  if constexpr(Dependent){if(!threadIdx.x)pdl::trigger_dependents();if constexpr(Down)pdl::wait_for_dependencies();}
  if constexpr (!Down) {
@@ -99,6 +99,9 @@ __global__ void channel_token_quantize(const __nv_bfloat16* x,const float* act,c
  __shared__ float rotated[K];float values[K/256];
  if(signs)channel_h512<K>(raw,signs,rotated,values);
  if constexpr(Dependent&&!Down)pdl::wait_for_dependencies();
+ const bool routed=path<8;
+ const bool active=!routed||!mask||mask[ids[token*8+path]]==member;
+ if(!active)return;
  const auto m=path<8?channel_matrix(bank,ids[token*8+path]):shared;
  const int row=!Down&&path==9?512:0;const auto* ci=m.scales+std::int64_t(row/128)*(128+K)+128;
  const auto value=[&](int c){return (signs?values[c/256]:raw(c))*__bfloat162float(ci[c]);};
@@ -126,17 +129,17 @@ __global__ void prepare_channel_a16_input(const __nv_bfloat16* x, const float* a
         output[std::int64_t(slot) * K + col] = signs ? rotated[col / 32] : read(col);
 }
 
-template<bool Cached=false,int MinBlocks=12,bool Append=false,bool G16=false,bool Decomposed=false,int RowPairs=1,bool RawA16=false>
+template<int Bits=8,bool Cached=false,int MinBlocks=12,bool Append=false,bool G16=false,bool Decomposed=false,int RowPairs=1,bool RawA16=false>
 static __global__ __launch_bounds__(128,MinBlocks) void channel_gu(const __nv_bfloat16* x,const int* ids,ExpertMatrixDeviceView bank,ChannelMatrix shared,float* act,int paths,int routed_paths,const int* mask,int member,bool a8,PquantA8Workspace cached={}, const float* prepared=nullptr) {
  if constexpr(Cached){pdl::wait_for_dependencies();if(!threadIdx.x)pdl::trigger_dependents();}
  const int row=blockIdx.x*(4*RowPairs)+(threadIdx.x>>5)*RowPairs,lane=threadIdx.x&31,path=blockIdx.y%paths,token=blockIdx.y/paths;
  const bool routed=path<routed_paths;const int expert=routed?ids[token*8+path]:0;
  const bool active=!routed||!mask||mask[expert]==member;
- const auto m=routed?channel_matrix(bank,expert):shared;
+ const auto m=active?(routed?channel_matrix(bank,expert):shared):ChannelMatrix{};
  if constexpr(Cached){
   if(routed){
    float pair[2*RowPairs]={};
-   if(active)channel_cached_dot_bits<2048,2*RowPairs,4,512,32,Append,G16,Decomposed,RowPairs>(m,row,token*10+path,cached,pair);
+   if(active)channel_cached_dot_bits<2048,2*RowPairs,Bits,512,32,Append,G16,Decomposed,RowPairs>(m,row,token*10+path,cached,pair);
    if(!lane)for(int j=0;j<RowPairs;++j)act[(std::int64_t(token)*paths+path)*512+row+j]=common::silu(pair[2*j])*pair[2*j+1];
   }else{
    float g[RowPairs]={},u[RowPairs]={};
@@ -173,8 +176,8 @@ static __global__ __launch_bounds__(128,MinBlocks) void channel_gu(const __nv_bf
  if(a8) {
   float gv[1]={},uv[1]={};
   if(active){
-   if(cached.codes){if(routed){float pair[2]={};channel_cached_dot<2048,2,512>(m,row,4,token*10+path,cached,pair);gv[0]=pair[0];uv[0]=pair[1];}else{channel_cached_dot<2048,1>(m,row,8,token*10+path,cached,gv);channel_cached_dot<2048,1>(m,row+512,8,token*10+9,cached,uv);}}
-   else {channel_a8_dot<2048,1>(m,row,x+std::int64_t(token)*2048,routed?4:8,gv);channel_a8_dot<2048,1>(m,row+512,x+std::int64_t(token)*2048,routed?4:8,uv);}
+   if(cached.codes){if(routed){float pair[2]={};channel_cached_dot_bits<2048,2,Bits,512>(m,row,token*10+path,cached,pair);gv[0]=pair[0];uv[0]=pair[1];}else{channel_cached_dot_bits<2048,1,8,1>(m,row,token*10+path,cached,gv);channel_cached_dot_bits<2048,1,8,1>(m,row+512,token*10+9,cached,uv);}}
+   else {channel_a8_dot<2048,1>(m,row,x+std::int64_t(token)*2048,routed?Bits:8,gv);channel_a8_dot<2048,1>(m,row+512,x+std::int64_t(token)*2048,routed?Bits:8,uv);}
   }
   if(!lane)act[(std::int64_t(token)*paths+path)*512+row]=common::silu(gv[0])*uv[0];
   return;
@@ -192,7 +195,7 @@ __global__ void channel_dn(const int* ids,const float* coeff,const float* beta,E
  __shared__ float partial[9][Rows];
  const bool routed=path<routed_paths;const int expert=routed?ids[token*8+path]:0;
  const bool active=!routed||!mask||mask[expert]==member;
- const auto m=routed?channel_matrix(bank,expert):shared;
+ const auto m=active?(routed?channel_matrix(bank,expert):shared):ChannelMatrix{};
  float sums[Rows]={};
  float rotated[512/32];if constexpr(!Cached && !RawA16)if(!prepared && m.signs)signed_h512_warp<512>([&](int c){return act[(std::int64_t(token)*paths+path)*512+c];},m.signs,rotated);
  if constexpr(Cached){
@@ -225,7 +228,9 @@ __global__ void channel_dn(const int* ids,const float* coeff,const float* beta,E
     }
  } else if(a8) {
   float values[Rows]={};
-  if(active){if(cached.codes)channel_cached_dot<512,Rows>(m,row,routed?bits:8,token*9+path,cached,values);else channel_a8_dot<512,Rows>(m,row,act+(std::int64_t(token)*paths+path)*512,routed?bits:8,values);}
+  if(active){if(cached.codes){if(routed)channel_cached_dot_bits<512,Rows,Bits,1>(m,row,token*9+path,cached,values);
+   else channel_cached_dot_bits<512,Rows,8,1>(m,row,token*9+path,cached,values);}
+   else channel_a8_dot<512,Rows>(m,row,act+(std::int64_t(token)*paths+path)*512,routed?bits:8,values);}
   if(!lane)for(int j=0;j<Rows;++j)partial[path][j]=values[j]*(routed?coeff[token*8+path]:beta[token]);
  } else {
  if(active)for(int col=lane;col<512;col+=32) {
@@ -238,8 +243,10 @@ __global__ void channel_dn(const int* ids,const float* coeff,const float* beta,E
  }
  #pragma unroll
  for(int j=0;j<Rows;++j){sums[j]=channel_sum(sums[j]);if(!lane){
-  const auto* scale=m.scales+std::int64_t((row+j)/128)*(128+512);
-  partial[path][j]=sums[j]*__bfloat162float(scale[(row+j)%128])*(routed?coeff[token*8+path]:beta[token]);}}
+  if(active){
+   const auto* scale=m.scales+std::int64_t((row+j)/128)*(128+512);
+   partial[path][j]=sums[j]*__bfloat162float(scale[(row+j)%128])*(routed?coeff[token*8+path]:beta[token]);
+  }else partial[path][j]=0.0f;}}
  }
  // Reuse the framework-owned next-projection hint; no weight materialization.
  if(blockIdx.y==0)for(std::size_t offset=(std::size_t(blockIdx.x)*blockDim.x+threadIdx.x)*128;
@@ -272,7 +279,7 @@ inline void launch_channel(const Tensor& x,const RoutedSwiGLUProfile& p,const Cu
             (!bank.tile_columns || bank.tile_columns == columns))) &&
            (!shared_weight || shared_weight->qtype == QType::PQ_INT8_CHANNEL_BF16);
  };
- if (prepared && !gu_a8) {
+ if (prepared && !gu_a8 && routed_paths) {
     prepare_channel_a16_input<false><<<2*tokens,32,0,execution.stream()>>>(
         static_cast<const __nv_bfloat16*>(x.data), nullptr,
         reinterpret_cast<const __nv_bfloat16*>(e.bank.gate_up.rotation_signs), gu.signs,
@@ -288,7 +295,7 @@ inline void launch_channel(const Tensor& x,const RoutedSwiGLUProfile& p,const Cu
      (p.ffn.down_type == QType::PQ_INT5_G8_A1S1_BF16 ||
       p.ffn.down_type == QType::PQ_INT6_G8_A1S1_BF16);
  auto* groups = group_gate ? storage.channel_token_groups : nullptr;
- if(cache)CUDA_CHECK(pdl::launch_dependent({dim3(10*tokens+int(group_gate)),dim3(256),0,execution.stream()},channel_token_quantize<false,true>,static_cast<const __nv_bfloat16*>(x.data),nullptr,ids,e.bank.gate_up,gu,gu_cache,tokens,groups));
+ if(cache)CUDA_CHECK(pdl::launch_dependent({dim3(10*tokens+int(group_gate)),dim3(256),0,execution.stream()},channel_token_quantize<false,true>,static_cast<const __nv_bfloat16*>(x.data),nullptr,ids,e.bank.gate_up,gu,gu_cache,tokens,groups,mask,member));
  if(group_gate) {
     const auto launch_gate = [&]<int Width>() {
         expert_group_gate_up<Width><<<dim3(512 / (128 / Width), tokens * paths),
@@ -298,8 +305,8 @@ inline void launch_channel(const Tensor& x,const RoutedSwiGLUProfile& p,const Cu
     if (tokens == 8 && verifier_schedule().sparse_expert_gate) launch_gate.template operator()<16>();
     else launch_gate.template operator()<32>();
     CUDA_CHECK(cudaGetLastError());
- }else if(cache){const auto run=[&]<bool Append,bool G16,bool Decomposed=false>(){
-  const auto tile=[&]<int RowPairs>(){CUDA_CHECK(pdl::launch_dependent({dim3(128/RowPairs,x.ne[1]*paths),dim3(128),0,execution.stream()},channel_gu<true,8,Append,G16,Decomposed,RowPairs>,static_cast<const __nv_bfloat16*>(x.data),static_cast<const int*>(routes.ids.data),e.bank.gate_up,gu,storage.token_activation,paths,routed_paths,mask,member,gu_a8,gu_cache,static_cast<const float*>(nullptr)));};
+ }else if(cache){const auto codec=[&]<int Bits,bool Append,bool G16,bool Decomposed=false>(){
+  const auto tile=[&]<int RowPairs>(){CUDA_CHECK(pdl::launch_dependent({dim3(128/RowPairs,x.ne[1]*paths),dim3(128),0,execution.stream()},channel_gu<Bits,true,8,Append,G16,Decomposed,RowPairs>,static_cast<const __nv_bfloat16*>(x.data),static_cast<const int*>(routes.ids.data),e.bank.gate_up,gu,storage.token_activation,paths,routed_paths,mask,member,gu_a8,gu_cache,static_cast<const float*>(nullptr)));};
   // Keep the paired-row schedule in the PDL pipeline. In the portable
   // schedule, a smaller register footprint lets more CTAs hide the latency
   // of reading separate expert rows.
@@ -310,24 +317,50 @@ inline void launch_channel(const Tensor& x,const RoutedSwiGLUProfile& p,const Cu
     tile.template operator()<1>();
   }
  };
- if(g16_channel(p.ffn.gate_up_type))run.template operator()<true,true>();
- else if(appended_channel(p.ffn.gate_up_type)){if(x.ne[1]>2)run.template operator()<true,false,true>();else run.template operator()<true,false>();}
- else run.template operator()<false,false>();
+  const auto run=[&]<int Bits>(){
+   if(g16_channel(p.ffn.gate_up_type))codec.template operator()<Bits,true,true>();
+   else if(appended_channel(p.ffn.gate_up_type)){
+    if(x.ne[1]>2)codec.template operator()<Bits,true,false,true>();
+    else codec.template operator()<Bits,true,false>();
+   }
+   else codec.template operator()<Bits,false,false>();
+  };
+  const int bits=channel_bits(p.ffn.gate_up_type);
+  if(bits==4)run.template operator()<4>();
+  else if(bits==5)run.template operator()<5>();
+  else if(bits==6)run.template operator()<6>();
+  else run.template operator()<8>();
  }
- else if (flat_a16(e.bank.gate_up, shared ? &shared->weights.gate_up.weight : nullptr, 2048, gu_a8))
-    channel_gu<false, 8, false, false, false, 1, true>
+ else if (flat_a16(e.bank.gate_up, shared ? &shared->weights.gate_up.weight : nullptr, 2048, gu_a8)) {
+    const auto launch = [&]<int Bits>() {
+    channel_gu<Bits, false, 8, false, false, false, 1, true>
         <<<dim3(128, tokens * paths), 128, 0, execution.stream()>>>(
             static_cast<const __nv_bfloat16*>(x.data), ids, e.bank.gate_up, gu,
             storage.token_activation, paths, routed_paths, mask, member, false, {}, prepared);
- else channel_gu<<<dim3(128,x.ne[1]*paths),128,0,execution.stream()>>>(static_cast<const __nv_bfloat16*>(x.data),static_cast<const int*>(routes.ids.data),e.bank.gate_up,gu,storage.token_activation,paths,routed_paths,mask,member,gu_a8,gu_cache,prepared);
- if (prepared && !dn_a8) {
+    };
+    const int bits=channel_bits(p.ffn.gate_up_type);
+    if(bits==4)launch.template operator()<4>();
+    else if(bits==5)launch.template operator()<5>();
+    else if(bits==6)launch.template operator()<6>();
+    else launch.template operator()<8>();
+ } else {
+    const auto launch = [&]<int Bits>() {
+    channel_gu<Bits> <<<dim3(128,x.ne[1]*paths),128,0,execution.stream()>>>(static_cast<const __nv_bfloat16*>(x.data),static_cast<const int*>(routes.ids.data),e.bank.gate_up,gu,storage.token_activation,paths,routed_paths,mask,member,gu_a8,gu_cache,prepared);
+    };
+    const int bits=channel_bits(p.ffn.gate_up_type);
+    if(bits==4)launch.template operator()<4>();
+    else if(bits==5)launch.template operator()<5>();
+    else if(bits==6)launch.template operator()<6>();
+    else launch.template operator()<8>();
+ }
+ if (prepared && !dn_a8 && routed_paths) {
     prepare_channel_a16_input<true><<<paths*tokens,32,0,execution.stream()>>>(
         nullptr, storage.token_activation,
         reinterpret_cast<const __nv_bfloat16*>(e.bank.down.rotation_signs), dn.signs,
         prepared, paths, routed_paths);
     CUDA_CHECK(cudaGetLastError());
  }
- if(cache)CUDA_CHECK(pdl::launch_dependent({dim3(9*tokens),dim3(256),0,execution.stream()},channel_token_quantize<true,true>,nullptr,storage.token_activation,ids,e.bank.down,dn,dn_cache,tokens,nullptr));
+ if(cache)CUDA_CHECK(pdl::launch_dependent({dim3(9*tokens),dim3(256),0,execution.stream()},channel_token_quantize<true,true>,nullptr,storage.token_activation,ids,e.bank.down,dn,dn_cache,tokens,nullptr,mask,member));
  if (group_down) {
   using Shape = SwiGLUH2048I512E256K8;
   const auto* coefficients = static_cast<const float*>(routes.coefficients.data);
@@ -354,7 +387,9 @@ inline void launch_channel(const Tensor& x,const RoutedSwiGLUProfile& p,const Cu
   else if(appended_channel(p.ffn.down_type)){if(x.ne[1]>2)run.template operator()<Bits,true,false,true>();else run.template operator()<Bits,true,false>();}
   else run.template operator()<Bits,false,false>();
  };
- if(channel_bits(p.ffn.down_type)==5)codec.template operator()<5>();else codec.template operator()<6>();
+ if(channel_bits(p.ffn.down_type)==5)codec.template operator()<5>();
+ else if(channel_bits(p.ffn.down_type)==6)codec.template operator()<6>();
+ else codec.template operator()<8>();
 
  } else if (flat_a16(e.bank.down, shared ? &shared->weights.down.weight : nullptr, 512, dn_a8)) {
     channel_dn<decltype(result), false, 4, 8, false, false, false, true>

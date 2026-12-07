@@ -94,6 +94,28 @@ void qwen4_final_mix(const Tensor& residual, const Tensor& norm, float eps,
 [[nodiscard]] std::size_t qwen4_final_mix_workspace_bytes(int hidden, int streams, int rank,
                                                          int first, int last);
 
+// Replicate [hidden, tokens] across `streams` into [hidden * streams, tokens].
+void qwen4_hc_expand(const Tensor& input, int streams, Tensor& output, CudaExecutionView execution);
+
+[[nodiscard]] std::size_t qwen4_hc_mix_workspace_bytes(int hidden, int streams, int rank, int first,
+                                                       int last);
+
+// Grouped offset RMSNorm and hyper-connection mix for Qwen4's [hidden*streams, tokens] residual.
+// `down` is BF16 [wide, rank], `up` is BF16 [rank, wide], `block_inject` is BF16 [wide, streams],
+// `mixed` is BF16 [hidden, tokens], and `injection_weights` is FP32 [streams, tokens].
+void qwen4_hc_mix(const Tensor& residual, const Tensor& norm, float eps, const Tensor& down,
+                  const Tensor& up, const Tensor& block_inject, int streams, MemoryArena& workspace,
+                  Tensor& mixed, Tensor& injection_weights, CudaExecutionView execution);
+
+void qwen4_hc_mix(const Tensor& residual, const Tensor& norm, float eps, const Weight& down,
+                  const Weight& up, const Tensor& block_inject, int streams, MemoryArena& workspace,
+                  Tensor& mixed, Tensor& injection_weights, CudaExecutionView execution);
+
+// Combine weighted block output [hidden, tokens] into residual [hidden * streams, tokens]:
+// residual[s * hidden + d, t] += injection_weights[s, t] * block_output[d, t].
+void qwen4_hc_combine(const Tensor& block_output, const Tensor& injection_weights, int streams,
+                      Tensor& residual, CudaExecutionView execution);
+
 struct HcMixProfile {
     LinearProfile down_injection, up;
 };

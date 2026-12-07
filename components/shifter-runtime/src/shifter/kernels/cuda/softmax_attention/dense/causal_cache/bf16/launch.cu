@@ -64,6 +64,8 @@ void tiled(const CausalAttentionOperands& p, Bf16KvReadView cache, const Bf16KvC
         invoke.template operator()<CausalD256H24Kv4>();
     else if (p.query_heads == 16)
         invoke.template operator()<CausalD256H16Kv2>();
+    else if (p.query_heads == 8)
+        invoke.template operator()<CausalD256H8Kv1>();
     else
         invoke.template operator()<CausalD256H12Kv2>();
 }
@@ -83,6 +85,8 @@ void execute_grouped(const Tensor& q, Input input, const Tensor& positions, floa
         grouped_instance<CausalD256H24Kv4>(p, view, input, plan, partial, stream);
     else if (p.query_heads == 16)
         grouped_instance<CausalD256H16Kv2>(p, view, input, plan, partial, stream);
+    else if (p.query_heads == 8)
+        grouped_instance<CausalD256H8Kv1>(p, view, input, plan, partial, stream);
     else
         grouped_instance<CausalD256H12Kv2>(p, view, input, plan, partial, stream);
 }

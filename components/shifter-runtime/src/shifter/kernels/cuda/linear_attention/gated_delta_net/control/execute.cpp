@@ -29,7 +29,10 @@ void execute_projection(const Tensor& x, const Weights& weights, const Tensor& a
             launch_n96_k5120(in, out, plan, scratch, execution);
         return;
     case 2048:
-        launch_n64_k2048(in, out, plan, scratch, execution);
+        if (weights.geometry.heads == 16)
+            launch_n32_k2048(in, out, plan, scratch, execution);
+        else
+            launch_n64_k2048(in, out, plan, scratch, execution);
         return;
     case 2560:
 #if SHIFTER_NATIVE_TARGET_SPARK
@@ -57,7 +60,9 @@ void execute_norm(const Tensor& x, const Tensor& norm_weight, float eps, const W
         return;
     }
     if (plan.kernel == NormKernel::Mma &&
-        launch_norm_n64_k2048(in, norm, out.control, plan, scratch, execution))
+        (weights.geometry.heads == 16
+             ? launch_norm_n32_k2048(in, norm, out.control, plan, scratch, execution)
+             : launch_norm_n64_k2048(in, norm, out.control, plan, scratch, execution)))
         return;
     rmsnorm(x, norm_weight, eps, true, out.normalized, execution);
     const auto control = plan.kernel == NormKernel::Materialized ? plan.projection : plan.fallback;

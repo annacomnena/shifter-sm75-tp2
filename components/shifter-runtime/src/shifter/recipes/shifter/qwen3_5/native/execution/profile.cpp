@@ -48,12 +48,16 @@ public:
                  dimension(std::get<MoeConfig>(def_.config().text.ffn).num_experts_per_tok),
                  gu.policy(), dn.policy()),
              ops::swiglu_profile(shared.gate_up, shared.down)},
-            moe.bank};
+            moe.bank,
+            expert_subset(plan_, moe.bank.index)};
     }
 
     BlockProfile block(const BlockWeights& w) const {
         BlockProfile out;
         out.ffn = ffn(w);
+        if (w.ple) {
+            out.ple = PleProfile{linear(w.ple->key_proj), linear(w.ple->value_proj)};
+        }
         if (const auto* a = std::get_if<AttentionWeights>(&w.mixer)) {
             const std::array inputs{plan_.input(a->query), plan_.input(a->key),
                                     plan_.input(a->gate), plan_.input(a->value)};
@@ -112,6 +116,15 @@ public:
     }
 
 private:
+    static ops::ExpertSubsetKind expert_subset(const ModelDefinition&, std::size_t) {
+        return ops::ExpertSubsetKind::All;
+    }
+
+    static ops::ExpertSubsetKind expert_subset(const ModelShard& shard, std::size_t index) {
+        const auto* resident = shard.resident_expert_bank(index);
+        return resident ? resident->subset().kind : ops::ExpertSubsetKind::All;
+    }
+
     const Source& plan_;
     const ModelDefinition& def_;
 };

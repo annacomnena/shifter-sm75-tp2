@@ -61,6 +61,12 @@ WeightProfile describe_profile(const ProjectionProfile& weights) {
         if(w.n==16384&&w.k==5120)return {Format::Library,{5120,6144},w.policy};
         if(w.n==8192&&w.k==5120)return {Format::Library,{5120,3072,1024,1024},w.policy};
     }
+    if (w.qtype == QType::BF16) {
+        if (w.n == 12288 && w.k == 2048)
+            return {Format::Bf16, {2048, 4096, 2048, 2048}, w.policy};
+        if (w.n == 6144 && w.k == 2048)
+            return {Format::Bf16, {2048, 2048, 1024, 1024}, w.policy};
+    }
     if(w.n==12288 && w.k==2048 && w.qtype==QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{2048,4096},w.policy,LinearPolicy::A16Only,w.signed_h512};
     if (w.n == 16384 && w.k == 5120) {
         if (w.qtype == QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{5120,6144},w.policy,LinearPolicy::A16Only,w.signed_h512};
@@ -82,6 +88,15 @@ WeightOperands describe_weights(const ProjectionWeights& weights) {
 
 void validate_weights(const WeightOperands& weights) {
     switch (weights.format) {
+    case Format::Bf16: {
+        const auto& w = *weights.first;
+        if (w.qtype != QType::BF16 || w.layout != QuantLayout::Contiguous ||
+            !common::operand::aligned(w.qdata, 16) ||
+            w.payload_bytes < std::uint64_t(w.n) * w.k * sizeof(std::uint16_t)) {
+            throw std::invalid_argument("GDN input: invalid BF16 weight");
+        }
+        break;
+    }
     case Format::LibraryPair: library::validate(*weights.second);[[fallthrough]];
     case Format::Library: library::validate(*weights.first);break;
     case Format::PquantPair:

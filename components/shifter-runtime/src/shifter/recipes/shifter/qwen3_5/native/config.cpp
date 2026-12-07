@@ -62,6 +62,18 @@ AttentionConfig attention(const Json& value) {
     return out;
 }
 
+IndexerConfig indexer(const Json& value) {
+    IndexerConfig out{dimension(value, "indexer_n_heads"),
+                      dimension(value, "indexer_kv_heads"),
+                      dimension(value, "indexer_head_dim"),
+                      dimension(value, "indexer_budget"),
+                      dimension(value, "indexer_compress_ratio")};
+    if (out.group_budget() == 0 || out.compress_ratio <= 1) {
+        throw ArtifactError("indexer token budget selects no complete group");
+    }
+    return out;
+}
+
 RopeConfig rope(const Json& value, std::uint32_t head_dim) {
     require_members(value, {"rope_theta", "partial_rotary_factor", "mrope_section"}, {},
                     "text RoPE");
@@ -107,7 +119,11 @@ TextConfig text(const Json& value, bool mtp) {
         {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
          "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
          "linear_value_head_dim", "linear_conv_kernel_dim", "intermediate_size", "num_experts",
-         "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size"},
+         "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size",
+         "hc_count", "hc_lowrank", "ple_layer_ids", "ple_embed_dim", "ple_conv_kernel_size",
+         "ngram_size", "heads_per_ngram", "eos_token_id", "ngram_vocab_size_base",
+         "make_ngram_vocab_size_divisible_by", "split_ngram_parts", "indexer_budget",
+         "indexer_compress_ratio", "indexer_head_dim", "indexer_kv_heads", "indexer_n_heads"},
         "text config");
     TextConfig out;
     out.architecture = resolve_architecture(
@@ -142,6 +158,15 @@ TextConfig text(const Json& value, bool mtp) {
         out.attention       = attention(value);
         out.rope_parameters = rope(value.at("rope_parameters"), out.attention->head_dim);
     }
+    const bool any_indexer = value.contains("indexer_n_heads") ||
+                             value.contains("indexer_kv_heads") ||
+                             value.contains("indexer_head_dim") ||
+                             value.contains("indexer_budget") ||
+                             value.contains("indexer_compress_ratio");
+    if (any_indexer) {
+        if (!out.attention) { throw ArtifactError("indexer config requires full attention"); }
+        out.indexer = indexer(value);
+    }
     if (out.linear_attention_layers || value.contains("linear_num_key_heads") ||
         value.contains("linear_key_head_dim") || value.contains("linear_num_value_heads") ||
         value.contains("linear_value_head_dim") || value.contains("linear_conv_kernel_dim")) {
@@ -155,7 +180,8 @@ TextConfig text(const Json& value, bool mtp) {
         (void)gdn.conv_channels();
         out.gdn = gdn;
     }
-    if (out.architecture == Architecture::Qwen3_5Moe) {
+    if (out.architecture == Architecture::Qwen3_5Moe ||
+        out.architecture == Architecture::Qwen4Moe) {
         if (value.contains("intermediate_size")) {
             throw ArtifactError("MoE config carries Dense FFN width");
         }
@@ -194,7 +220,7 @@ TextConfig text(const Json& value, bool mtp) {
             throw ArtifactError("ple_embed_dim must divide by the n-gram head count");
         }
         for (const auto& entry : value.at("ple_layer_ids")) {
-            const auto id = dimension(entry, "ple_layer_ids[]");
+            const auto id = integer(entry, "ple_layer_ids[]");
             // One-indexed, and validated here rather than silently converted: the
             // checkpoint stores the ids in this form and its own validator refuses
             // anything outside [1, num_hidden_layers] or off a linear_attention layer.
@@ -205,6 +231,19 @@ TextConfig text(const Json& value, bool mtp) {
                 throw ArtifactError("PLE is only supported on linear_attention layers");
             }
             ple.layer_ids.push_back(id);
+        }
+        if (value.contains("eos_token_id") && !value.at("eos_token_id").is_null()) {
+            ple.eos_token_id = dimension(value, "eos_token_id");
+        }
+        if (value.contains("ngram_vocab_size_base")) {
+            ple.ngram_vocab_size_base = dimension(value, "ngram_vocab_size_base");
+        }
+        if (value.contains("make_ngram_vocab_size_divisible_by")) {
+            ple.make_ngram_vocab_size_divisible_by =
+                dimension(value, "make_ngram_vocab_size_divisible_by");
+        }
+        if (value.contains("split_ngram_parts")) {
+            ple.split_ngram_parts = dimension(value, "split_ngram_parts");
         }
         out.ple = ple;
     }
@@ -358,9 +397,11 @@ Config parse_config(const artifact::Directory& directory, const LoadOptions& opt
         if (out.mtp) {
             const auto& config = companion(directory, "mtp").config;
             require_members(config, {"architectures"}, {}, "MTP config");
-            if (architecture(config) != (out.text.architecture == Architecture::Qwen3_5Moe
-                                             ? "Qwen3_5MoeMTP"
-                                             : "Qwen3_5MTP")) {
+            const char* expected_mtp =
+                out.text.architecture == Architecture::Qwen4Moe   ? "Qwen4MoeMTP"
+                : out.text.architecture == Architecture::Qwen3_5Moe ? "Qwen3_5MoeMTP"
+                                                                    : "Qwen3_5MTP";
+            if (architecture(config) != expected_mtp) {
                 throw ArtifactError("MTP architecture differs from target mathematics");
             }
         }
@@ -381,7 +422,10 @@ ModelSamplingDefaults default_sampling(Architecture architecture) {
                              .top_k            = 20,
                              .top_p            = 0.95F,
                              .min_p            = 0.0F,
-                             .presence_penalty = architecture == Architecture::Qwen3_5Moe ? 1.5F : 0.0F,
+                             .presence_penalty = (architecture == Architecture::Qwen3_5Moe ||
+                                                  architecture == Architecture::Qwen4Moe)
+                                                     ? 1.5F
+                                                     : 0.0F,
                              .frequency_penalty = 0.0F};
     sampling.non_thinking = {.temperature       = 0.7F,
                              .top_k             = 20,

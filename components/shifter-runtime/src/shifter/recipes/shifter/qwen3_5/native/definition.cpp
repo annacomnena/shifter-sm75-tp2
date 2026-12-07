@@ -168,8 +168,17 @@ std::shared_ptr<const ModelDefinition> shard_definition_tp(
         throw std::invalid_argument("TP sharding only supports tp_size == 1 or 2");
     }
     const auto& src = *full->impl_;
-    if (!std::holds_alternative<DenseConfig>(src.config.text.ffn)) {
+    const bool dense     = std::holds_alternative<DenseConfig>(src.config.text.ffn);
+    const bool qwen4_moe = src.config.text.architecture == Architecture::Qwen4Moe &&
+                           std::holds_alternative<MoeConfig>(src.config.text.ffn);
+    if (!dense && !qwen4_moe) {
         throw std::invalid_argument("TP=2 only supports Dense FFN models");
+    }
+    if (qwen4_moe) {
+        const auto& moe = std::get<MoeConfig>(src.config.text.ffn);
+        if ((moe.num_experts % static_cast<std::uint32_t>(tp_size)) != 0) {
+            throw std::invalid_argument("TP=2 MoE EP requires even num_experts");
+        }
     }
     if (!src.config.text.attention ||
         (src.config.text.attention->num_attention_heads % 2) != 0 ||
@@ -200,7 +209,9 @@ std::shared_ptr<const ModelDefinition> shard_definition_tp(
         out->config.text.gdn->linear_num_key_heads /= 2;
         out->config.text.gdn->linear_num_value_heads /= 2;
     }
-    std::get<DenseConfig>(out->config.text.ffn).intermediate_size /= 2;
+    if (dense) {
+        std::get<DenseConfig>(out->config.text.ffn).intermediate_size /= 2;
+    }
 
     const auto slice_rows = [&](WeightId id) {
         auto& ref  = out->references.at(id.index);

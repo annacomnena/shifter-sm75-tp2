@@ -127,6 +127,10 @@ void launch_token_parallel_split(const Tensor& x, const Tensor& weight, const Te
                                  Tensor& conv_state_out, Tensor& out0, Tensor& out1, Tensor& out2,
                                  CausalConvSplitGeometry geometry, cudaStream_t stream) {
     switch (geometry) {
+    case CausalConvSplitGeometry::Rows1024x1024x2048:
+        launch_token_parallel_split_geometry<1024, 1024, 2048>(
+            x, weight, conv_state_in, conv_state_out, out0, out1, out2, stream);
+        return;
     case CausalConvSplitGeometry::Rows1024x1024x3072:
         launch_token_parallel_split_geometry<1024, 1024, 3072>(
             x, weight, conv_state_in, conv_state_out, out0, out1, out2, stream);
@@ -168,6 +172,10 @@ void launch_prefill_split(const Tensor& x, const Tensor& weight, const Tensor& c
                           Tensor& conv_state_out, Tensor& out0, Tensor& out1, Tensor& out2,
                           CausalConvSplitGeometry geometry, cudaStream_t stream) {
     switch (geometry) {
+    case CausalConvSplitGeometry::Rows1024x1024x2048:
+        launch_prefill_split_geometry<1024, 1024, 2048>(x, weight, conv_state_in, conv_state_out,
+                                                        out0, out1, out2, stream);
+        return;
     case CausalConvSplitGeometry::Rows1024x1024x3072:
         launch_prefill_split_geometry<1024, 1024, 3072>(x, weight, conv_state_in, conv_state_out,
                                                         out0, out1, out2, stream);

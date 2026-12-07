@@ -1,6 +1,7 @@
 #include "shifter/kernels/cuda/linear/split/dispatch.h"
 #include "shifter/recipes/types/cuda/native/core/platform.h"
 #include "shifter/kernels/cuda/linear/pquant/dispatch.h"
+#include "shifter/kernels/cuda/linear/projection/bf16/bf16_dispatch.h"
 
 #include <algorithm>
 #include <ranges>
@@ -41,6 +42,31 @@ const SplitShape& select(ProjectionProfile weights, const auto& rows) {
         throw std::invalid_argument("linear_split: unsupported paired weight formats");
     switch (weights.first.qtype) {
     case QType::BF16: {
+        static const auto launch_bf16_segments = [](const Tensor& x, Weights weights,
+                                                    std::span<const Tensor> outputs, MemoryArena*,
+                                                    cudaStream_t stream) {
+            std::uint64_t row_offset = 0;
+            for (const auto& out_const : outputs) {
+                Weight sub             = weights.first;
+                sub.n                  = out_const.ne[0];
+                sub.shape[0]           = sub.n;
+                sub.padded_shape[0]    = sub.n;
+                sub.qdata              = static_cast<const std::byte*>(weights.first.qdata) +
+                            row_offset * std::size_t(weights.first.k) * sizeof(std::uint16_t);
+                sub.payload_bytes      = std::uint64_t(sub.n) * weights.first.k * sizeof(std::uint16_t);
+                Tensor out             = out_const;
+                detail::bf16_dispatch(x, sub, out, weights.policy, stream);
+                row_offset += static_cast<std::uint64_t>(sub.n);
+            }
+        };
+        static const SplitShape attn_k2048{9216, 2048, kSplitRows<4096, 512, 4096, 512>,
+                                           launch_bf16_segments};
+        static const SplitShape attn_k2048_tp2{4608, 2048, kSplitRows<2048, 256, 2048, 256>,
+                                               launch_bf16_segments};
+        static const SplitShape gdn_k2048{12288, 2048, kSplitRows<8192, 4096>,
+                                          launch_bf16_segments};
+        static const SplitShape gdn_k2048_tp2{6144, 2048, kSplitRows<4096, 2048>,
+                                              launch_bf16_segments};
         const std::array shapes{
 #if SHIFTER_NATIVE_TARGET_SPARK
             &kBf16SplitN20480K1536,
@@ -52,7 +78,11 @@ const SplitShape& select(ProjectionProfile weights, const auto& rows) {
             &kBf16SplitN1152K2560ThreeOutput,
             &kBf16SplitN1664K2560,
             &kBf16SplitN13952K2560,
-            &kBf16SplitN14336K5120};
+            &kBf16SplitN14336K5120,
+            &attn_k2048,
+            &attn_k2048_tp2,
+            &gdn_k2048,
+            &gdn_k2048_tp2};
         return match(shapes, weights, rows);
     }
     case QType::PQ_INT8_CHANNEL_BF16: {

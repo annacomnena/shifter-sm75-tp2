@@ -59,6 +59,7 @@ class ObjectRecord:
     digest: str = ""          # sha256 of the bytes written, once complete
     complete: bool = False
     staging_offset: int = -1  # position inside Journal.staging, or -1 when unset
+    storage: str = "flat_file"
 
 
 @dataclass
@@ -84,6 +85,8 @@ class Journal:
     objects: dict[str, ObjectRecord] = field(default_factory=dict)
     staging: str = ""
     chunk_bytes: int = 0
+    fingerprint: dict = field(default_factory=dict)
+    staging_offset: int = 0
 
     def record(self, object_id: str, size: int, data: bytes) -> None:
         existing = self.objects.get(object_id)
@@ -131,6 +134,8 @@ def load_journal(target: str | Path) -> Journal:
         objects=objects,
         staging=raw.get("staging", ""),
         chunk_bytes=int(raw.get("chunk_bytes", 0)),
+        fingerprint=dict(raw.get("fingerprint", {})),
+        staging_offset=int(raw.get("staging_offset", 0)),
     )
 
 
@@ -143,6 +148,8 @@ def save_journal(journal: Journal) -> None:
             "target": journal.target,
             "staging": journal.staging,
             "chunk_bytes": journal.chunk_bytes,
+            "fingerprint": journal.fingerprint,
+            "staging_offset": journal.staging_offset,
             "objects": {oid: asdict(rec) for oid, rec in journal.objects.items()},
         },
         indent=1,
@@ -151,15 +158,31 @@ def save_journal(journal: Journal) -> None:
     # Write-then-rename so a crash mid-journal cannot leave a half-written file
     # that would be parsed as authoritative on the next run.
     tmp.write_bytes(payload)
+    with tmp.open("rb") as handle:
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
+    _fsync_directory(path.parent)
 
 
 def clear_journal(target: str | Path, *, keep_staging: bool = False) -> None:
-    if not keep_staging:
-        journal = load_journal(target)
-        if journal.staging:
-            Path(journal.staging).unlink(missing_ok=True)
-    journal_path(target).unlink(missing_ok=True)
+    path = journal_path(target)
+    if not path.exists():
+        return
+    journal = load_journal(target)
+    if not keep_staging and journal.staging:
+        _remove_owned_staging(target, Path(journal.staging))
+    path.unlink(missing_ok=True)
+
+
+def finish_resume(target: str | Path) -> None:
+    """Remove a successful run's journal and owned staging, never user files."""
+    journal_file = journal_path(target)
+    if not journal_file.exists():
+        return
+    journal = load_journal(target)
+    if journal.staging:
+        _remove_owned_staging(target, Path(journal.staging))
+    journal_file.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------ staging
@@ -177,19 +200,74 @@ def staged_path(target: str | Path) -> Path:
     return Path(str(target) + ".staging")
 
 
-def begin_resume(target: str | Path, planned: dict[str, int]) -> Journal:
-    """Load a journal for `target`, discarding entries whose staging is gone.
+def _remove_owned_staging(target: str | Path, staging: Path) -> None:
+    """Delete only a marker-owned directory or this artifact's legacy file."""
+    if staging.is_dir():
+        marker = staging / "target"
+        if not marker.is_file() or marker.read_text() != str(target):
+            raise ResumeError(
+                f"staging {staging} is not owned by artifact {target}; "
+                "refusing to delete it"
+            )
+        import shutil
 
-    A journal entry is only trustworthy when the staging file that backs it still
-    exists; otherwise the next run would skip an object whose bytes are missing.
-    Entries are dropped rather than raising, because losing staging means losing
-    progress, not corrupting the artifact.
+        shutil.rmtree(staging)
+        return
+    if staging != staged_path(target):
+        raise ResumeError(
+            f"legacy staging {staging} is not owned by artifact {target}"
+        )
+    staging.unlink(missing_ok=True)
+
+
+def begin_resume(
+    target: str | Path,
+    planned: dict[str, int],
+    *,
+    fingerprint: dict | None = None,
+) -> Journal:
+    """Load and validate a journal for `target`.
+
+    Every completed object must still have readable staging bytes matching its
+    recorded digest. Missing or corrupt progress raises `ResumeError`, preserving
+    the journal and staging materials for inspection.
     """
     journal = load_journal(target)
+    if fingerprint is not None:
+        if journal.fingerprint and journal.fingerprint != fingerprint:
+            raise ResumeError(
+                "source/content/config/frontend/codec/layout/device settings changed; "
+                "existing staging was preserved. Use a fresh output or explicit "
+                "new --staging-dir"
+            )
+        if not journal.fingerprint:
+            if journal.objects:
+                raise ResumeError(
+                    "legacy journal has completed objects but no source fingerprint; "
+                    "refusing to reuse them with a different source"
+                )
+            journal.fingerprint = fingerprint
     staging = Path(journal.staging) if journal.staging else staged_path(target)
     if journal.objects and not staging.exists():
-        journal.objects.clear()
-        journal.staging = ""
+        raise ResumeError(
+            f"resume staging {staging} is missing; completed objects cannot be replayed"
+        )
+    if journal.objects:
+        for object_id, rec in list(journal.objects.items()):
+            if object_id not in planned:
+                raise ResumeError(
+                    f"{object_id}: completed object is absent from the current plan"
+                )
+            if rec.bytes != planned[object_id]:
+                raise ResumeError(
+                    f"{object_id}: planned size changed from {rec.bytes} "
+                    f"to {planned[object_id]}"
+                )
+            if read_staged_object(journal, object_id) is None:
+                raise ResumeError(
+                    f"{object_id}: completed staging is missing or corrupt; "
+                    "refusing to reuse ambiguous recovery data"
+                )
     journal.target = str(target)
     return journal
 
@@ -205,11 +283,195 @@ def record_with_staging(journal: Journal, object_id: str, size: int, data: bytes
     """
     journal.staging = str(staging)
     rec = ObjectRecord(id=object_id, bytes=size,
-                       digest=hashlib.sha256(data).hexdigest(), complete=True)
+                       digest=hashlib.sha256(data).hexdigest(), complete=True,
+                       storage="concatenated")
     if offset >= 0:
         rec.staging_offset = offset
     journal.objects[object_id] = rec
+    journal.staging_offset = max(journal.staging_offset, offset + size)
     save_journal(journal)
+
+
+OBJECTS_DIRECTORY = "objects"
+
+
+def objects_staging_path(target: str | Path) -> Path:
+    return Path(str(target) + ".staging.d")
+
+
+def _fsync_directory(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _object_staging_path(journal: Journal, object_id: str) -> Path:
+    if not journal.staging:
+        journal.staging = str(objects_staging_path(journal.target))
+    root = Path(journal.staging)
+    if not root.is_dir():
+        raise ResumeError(f"object staging {root} is not a directory")
+    return root / OBJECTS_DIRECTORY / safe_object_name(object_id) / "00.bin"
+
+
+def safe_object_name(object_id: str) -> str:
+    """Return a path-safe deterministic name for an artifact object id."""
+    if (
+        object_id
+        and object_id not in {".", ".."}
+        and not object_id.startswith("/")
+        and not object_id.startswith("\\")
+        and "/" not in object_id
+        and "\\" not in object_id
+        and "\0" not in object_id
+    ):
+        return object_id
+    return hashlib.sha256(object_id.encode("utf-8")).hexdigest()
+
+
+def _write_durable(path: Path, data: bytes) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(data)
+    with temporary.open("rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def read_staged_object(journal: Journal, object_id: str) -> bytes | None:
+    """Read and validate one persisted object, returning None when unusable."""
+    rec = journal.objects.get(object_id)
+    if not rec or not rec.complete:
+        return None
+    if rec.storage == "planes":
+        planes = read_staged_planes(journal, object_id)
+        return None if planes is None else b"".join(planes)
+    if rec.storage == "concatenated":
+        data = replay_staged(journal, object_id)
+        return data
+    try:
+        path = _object_staging_path(journal, object_id)
+    except ResumeError:
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) != rec.bytes:
+        return None
+    if rec.digest and hashlib.sha256(data).hexdigest() != rec.digest:
+        return None
+    return data
+
+
+def persist_object(journal: Journal, object_id: str, size: int, data: bytes) -> None:
+    """Atomically persist one object before marking it resumable."""
+    if len(data) != size:
+        raise ResumeError(f"{object_id}: payload has {len(data)} bytes, planned {size}")
+    if not journal.staging:
+        journal.staging = str(objects_staging_path(journal.target))
+    root = Path(journal.staging)
+    object_dir = root / OBJECTS_DIRECTORY / safe_object_name(object_id)
+    object_dir.mkdir(parents=True, exist_ok=True)
+    path = object_dir / "00.bin"
+    _write_durable(path, data)
+    _fsync_directory(object_dir)
+    rec = ObjectRecord(
+        id=object_id,
+        bytes=size,
+        digest=hashlib.sha256(data).hexdigest(),
+        complete=True,
+        staging_offset=0,
+        storage="flat_file",
+    )
+    journal.objects[object_id] = rec
+    save_journal(journal)
+
+
+def persist_planes(
+    journal: Journal,
+    object_id: str,
+    size: int,
+    planes: tuple[bytes, ...],
+) -> bytes:
+    """Persist one native object as independently typed contiguous planes."""
+    digest = hashlib.sha256()
+    path = None
+    if not journal.staging:
+        journal.staging = str(objects_staging_path(journal.target))
+    root = Path(journal.staging)
+    object_path = root / OBJECTS_DIRECTORY / safe_object_name(object_id)
+    object_path.mkdir(parents=True, exist_ok=True)
+    total = 0
+    for index, data in enumerate(planes):
+        plane = object_path / f"{index:02d}.bin"
+        _write_durable(plane, data)
+        digest.update(data)
+        total += len(data)
+    _fsync_directory(object_path)
+    if total != size:
+        raise ResumeError(f"{object_id}: planes have {total} bytes, planned {size}")
+    rec = ObjectRecord(
+        id=object_id,
+        bytes=size,
+        digest=digest.hexdigest(),
+        complete=True,
+        staging_offset=len(planes),
+        storage="planes",
+    )
+    journal.objects[object_id] = rec
+    save_journal(journal)
+    return digest.hexdigest()
+
+
+def read_staged_planes(
+    journal: Journal, object_id: str
+) -> tuple[bytes, ...] | None:
+    rec = journal.objects.get(object_id)
+    if not rec or not rec.complete or rec.storage != "planes":
+        return None
+    if not journal.staging:
+        return None
+    object_path = Path(journal.staging) / OBJECTS_DIRECTORY / safe_object_name(object_id)
+    try:
+        planes = tuple(
+            (object_path / f"{index:02d}.bin").read_bytes()
+            for index in range(rec.staging_offset)
+        )
+    except OSError:
+        return None
+    data = b"".join(planes)
+    if len(data) != rec.bytes:
+        return None
+    if rec.digest and hashlib.sha256(data).hexdigest() != rec.digest:
+        return None
+    return planes
+
+
+def file_sha256(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        while chunk := handle.read(8 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def content_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def object_staging_bytes(target: str | Path) -> int:
+    journal = load_journal(target)
+    if not journal.staging:
+        return 0
+    root = Path(journal.staging)
+    if not root.exists():
+        return 0
+    return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
 
 
 def replay_staged(journal: Journal, object_id: str) -> bytes | None:
@@ -283,7 +545,9 @@ def build_manifest(directory) -> dict:
         "objects": objects,
         "files": files,
         "bindings": sorted(directory.bindings),
-        "uses": [f"{p}/{t}" for (p, t) in sorted(directory.uses)],
+        "uses": sorted(
+            (f"{entry['parameter']}/{entry['input']}" for entry in directory.uses)
+        ),
         "payload_bytes": int(directory.payload_bytes),
         "object_count": len(objects),
         "file_count": len(files),

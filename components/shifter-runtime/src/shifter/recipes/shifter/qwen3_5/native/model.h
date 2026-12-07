@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shifter/recipes/shifter/qwen3_5/native/definition.h"
+#include "shifter/recipes/shared/native/common/moe/weights.h"
 #include "shifter/recipes/types/cuda/native/core/buffer.h"
 #include "shifter/recipes/types/cuda/native/core/device.h"
 
@@ -11,6 +12,8 @@ class ResolvedLoadPlan;
 struct ShardedWeightStorage {
     std::vector<DeviceBuffer> device_buffers;
     std::vector<WeightParent> parents;
+    std::vector<artifact::MaterializedArtifact> expert_artifacts;
+    std::vector<std::unique_ptr<moe::ResidentExpertBank>> resident_by_bank;
     artifact::MaterializationStats stats;
 };
 
@@ -36,6 +39,11 @@ public:
     [[nodiscard]] std::span<const BoundWeight> weight_data() const { return bound_; }
 
     [[nodiscard]] std::span<const ExpertBankSource> expert_banks() const { return banks_; }
+
+    [[nodiscard]] const moe::ResidentExpertBank* resident_expert_bank(std::size_t index) const {
+        if (!sharded_ || index >= sharded_->resident_by_bank.size()) return nullptr;
+        return sharded_->resident_by_bank[index].get();
+    }
 
     [[nodiscard]] const artifact::MaterializationStats& storage_stats() const {
         return sharded_ ? sharded_->stats : backing_.stats();

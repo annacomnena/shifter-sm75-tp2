@@ -70,6 +70,8 @@ void execute_grouped(const Tensor& q, const Tensor& positions, float scale, Cach
         grouped_instance<CausalD256H24Kv4>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
     else if (plan.query_heads == 16)
         grouped_instance<CausalD256H16Kv2>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
+    else if (plan.query_heads == 8)
+        grouped_instance<CausalD256H8Kv1>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
     else
         grouped_instance<CausalD256H12Kv2>(p, view, input, plan.partition, partial.view(), plan.envelope.protect_int8_query, stream);
 }
@@ -109,6 +111,9 @@ void execute_parallel(const CausalAttentionOperands& p, Int8KvReadView cache,
     else if (plan.query_heads == 16)
         parallel_grouped<CausalD256H16Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), plan.envelope.protect_int8_query, stream);
+    else if (plan.query_heads == 8)
+        parallel_grouped<CausalD256H8Kv1, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
+                                                                        partial.view(), plan.envelope.protect_int8_query, stream);
     else
         parallel_grouped<CausalD256H12Kv2, Int8KvCausalPlan::kTokenTile>(p, cache, plan.partition,
                                                                          partial.view(), plan.envelope.protect_int8_query, stream);
@@ -204,6 +209,7 @@ void tiled(const CausalAttentionOperands& p, Int8KvReadView cache,
            int multiprocessor_count, MemoryArena& workspace, cudaStream_t stream) {
     if (p.query_heads==24) tiled_geometry<CausalD256H24Kv4>(p,cache,multiprocessor_count,workspace,stream);
     else if (p.query_heads==16) tiled_geometry<CausalD256H16Kv2>(p,cache,multiprocessor_count,workspace,stream);
+    else if (p.query_heads==8) tiled_geometry<CausalD256H8Kv1>(p,cache,multiprocessor_count,workspace,stream);
     else tiled_geometry<CausalD256H12Kv2>(p,cache,multiprocessor_count,workspace,stream);
 }
 

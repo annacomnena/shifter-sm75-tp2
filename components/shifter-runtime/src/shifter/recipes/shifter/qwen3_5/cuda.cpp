@@ -4,6 +4,8 @@
 #include "shifter/kernels/cuda/linear/pquant/balanced_three.h"
 // SPDX-License-Identifier: Apache-2.0
 #include "shifter/recipes/shifter/qwen3_5/cuda.h"
+#include "shifter/recipes/shifter/qwen4_moe/components.h"
+#include "shifter/recipes/shifter/qwen3_5/native/ple_host_table.h"
 #include "shifter/native/include/shifter_native/ops/activation_policy.h"
 #include "shifter/native/include/shifter_native/ops/projection_phase.h"
 #include "shifter/native/include/shifter_native/ops/sequence.h"
@@ -109,7 +111,8 @@ bool valid_projection_components(std::map<std::string, std::string> selected) {
             !rtx5090_shi4_binding(pin->second)) return false;
         selected.erase(pin);
     }
-    return selected == projection_components();
+    return selected == projection_components() ||
+           selected == shifter::recipes::qwen4mo::projection_components();
 }
 
 
@@ -181,6 +184,10 @@ struct RankEngine {
     std::optional<GdnReplayRecords> previous_replay;
     bool replay_commit_pending = false;
     std::size_t fused_replay_rounds = 0;
+    std::shared_ptr<const q::PleHostTable> ple_table;
+    PinnedHostBuffer ple_host_buffer;
+    DeviceBuffer ple_device_buffer;
+    std::vector<std::vector<std::int32_t>> ple_slot_tokens;
     std::unique_ptr<PinnedHostBuffer> verification_ingress;
     std::vector<DeviceBuffer> shi_three_buffers;
     std::vector<SignedProductSlice> signed_product_slices;
@@ -360,14 +367,19 @@ struct RankEngine {
         auto &f = r.frame;
         r.work.reset();
         auto input = f.input_view(count, batch);
-        q::execution::TextInputs inputs{input.ids,
-                                        input.cache_positions,
-                                        input.rope_positions,
-                                        f.valid_columns.slice(0, 0, batch),
-                                        f.main_table_rows.slice(0, 0, batch),
-                                        f.state_source_offsets.slice(0, 0, batch),
-                                        f.state_destination_offsets.slice(0, 0, batch),
-                                        {}};
+        q::execution::TextInputs inputs{
+            input.ids,
+            input.cache_positions,
+            input.rope_positions,
+            f.valid_columns.slice(0, 0, batch),
+            f.main_table_rows.slice(0, 0, batch),
+            f.state_source_offsets.slice(0, 0, batch),
+            f.state_destination_offsets.slice(0, 0, batch),
+            {},
+            ple_table ? std::optional<Tensor>(Tensor(ple_device_buffer.data(), device.device(),
+                                                     DType::BF16,
+                                                     {ple_table->embed_dim(), count, batch}))
+                      : std::nullopt};
         q::execution::TextStateUpdate update =
             verifying
                 ? q::execution::TextStateUpdate{q::execution::ReplayRecords{
@@ -382,7 +394,7 @@ struct RankEngine {
                 ? static_a4_verifier_regions : regions;
             q::execution::TextRun run({*parameters, r.work, device.execution_view(),
                                        r.decoder.text_kv, r.state_images.linear(), &bindings,
-                                       tp_p2p.enabled() ? &tp_p2p : nullptr},
+                                       tp_p2p.enabled() ? &tp_p2p : nullptr, &r.state_images},
                                       inputs, update, attention_envelope(), input.hidden);
             run.execute();
         }
@@ -425,7 +437,8 @@ struct RankEngine {
             throw std::logic_error(
                 "region composition is immutable after admission or graph capture");
         const auto &available = region_components();
-        if (selected != available)
+        const auto &q4_available = shifter::recipes::qwen4mo::region_components();
+        if (selected != available && selected != q4_available)
             throw std::invalid_argument("unsupported or incomplete native region composition");
         regions = q::execution::RegionBindings{};
         if (selected_kernels.contains(moe_experts_pin))
@@ -461,8 +474,10 @@ struct RankEngine {
                const artifact::DirectSqInputs* direct_sq = nullptr,
                const StartupObserver* startup_observer = nullptr,
                int rank = 0, int world_size = 1,
-               std::shared_ptr<const q::ModelDefinition> base_definition = nullptr)
+               std::shared_ptr<const q::ModelDefinition> base_definition = nullptr,
+               std::shared_ptr<const q::PleHostTable> shared_ple = nullptr)
         : device(shifter_binding::checked_device(ordinal)), tp_rank(rank), tp_size(world_size),
+          ple_table(std::move(shared_ple)),
           skip_host_readback(world_size > 1 && rank != 0),
           blas(ordinal), context(max_context), chunk(max_chunk),
           slots(capacity), max_outputs(output_capacity), depth(mtp_depth),
@@ -710,6 +725,16 @@ struct RankEngine {
                 device.synchronize();
             }
         }
+        if (profile->config.text.ple) {
+            if (!ple_table) {
+                ple_table = q::PleHostTable::open(reader, profile->config.text);
+            }
+            const std::size_t ple_bytes =
+                static_cast<std::size_t>(ple_table->embed_dim()) * chunk * sizeof(std::uint16_t);
+            ple_host_buffer   = PinnedHostBuffer(ple_bytes);
+            ple_device_buffer = DeviceBuffer(device.device(), ple_bytes);
+            ple_slot_tokens.assign(slots, std::vector<std::int32_t>(context, ple_table->eos_token_id()));
+        }
         initialization.complete();
     }
     ~RankEngine() { close(); }
@@ -801,6 +826,14 @@ struct RankEngine {
                                            device.stream()));
             CUDA_CHECK(cudaMemcpyAsync(f.ingress.data, f.host_ingress, sizeof(q::FrameIngress),
                                        cudaMemcpyHostToDevice, device.stream()));
+            if (ple_table) {
+                ple_table->gather(slot, ids, positions, ple_slot_tokens,
+                                  static_cast<std::uint16_t *>(ple_host_buffer.data()));
+                const std::size_t ple_bytes =
+                    static_cast<std::size_t>(ple_table->embed_dim()) * count * sizeof(std::uint16_t);
+                CUDA_CHECK(cudaMemcpyAsync(ple_device_buffer.data(), ple_host_buffer.data(),
+                                           ple_bytes, cudaMemcpyHostToDevice, device.stream()));
+            }
             auto &events = target_events;
             auto start = events.start;
             auto end = events.end;
@@ -922,6 +955,21 @@ struct RankEngine {
                                                cudaMemcpyHostToDevice, device.stream()));
             CUDA_CHECK(cudaMemcpyAsync(f.ingress.data, staged_ingress, sizeof(q::FrameIngress),
                                        cudaMemcpyHostToDevice, device.stream()));
+            if (ple_table) {
+                const auto edim = static_cast<std::size_t>(ple_table->embed_dim());
+                for (int row = 0; row < batch; ++row) {
+                    const int s = row_slots[row];
+                    ple_table->gather(
+                        s, std::span<const std::int32_t>(ids.data() + row * width, width),
+                        std::span<const std::int32_t>(positions.data() + row * width, width),
+                        ple_slot_tokens,
+                        static_cast<std::uint16_t *>(ple_host_buffer.data()) +
+                            static_cast<std::size_t>(row) * width * edim);
+                }
+                CUDA_CHECK(cudaMemcpyAsync(ple_device_buffer.data(), ple_host_buffer.data(),
+                                           edim * width * batch * sizeof(std::uint16_t),
+                                           cudaMemcpyHostToDevice, device.stream()));
+            }
             if (resident_proposals) {
                 auto drafts = f.mtp->proposals(batch);
                 ops::prepare_verify_ids(f.anchors.slice(0, 0, batch), drafts,
@@ -2181,7 +2229,8 @@ void validate_recipe_options(const RecipeOptions &options) {
         if (d < 0) throw std::invalid_argument("device ordinals must be non-negative");
     if (options.devices.size() == 2 && options.devices[0] == options.devices[1])
         throw std::invalid_argument("TP=2 requires two distinct GPU ordinals");
-    if (options.architecture != "qwen3_5" && options.architecture != "qwen3_5_moe")
+    if (options.architecture != "qwen3_5" && options.architecture != "qwen3_5_moe" &&
+        options.architecture != "qwen4_moe")
         throw std::invalid_argument("unsupported Qwen recipe architecture");
     if (options.device < 0 || options.context < 1 || options.chunk < 1 || options.chunk % 128 ||
         options.capacity < 1 || options.capacity > 8 || options.output_capacity < 1)
@@ -2202,7 +2251,9 @@ void validate_recipe_options(const RecipeOptions &options) {
                                     options.capacity * (options.mtp_depth + 1))))
         throw std::invalid_argument("target verification width outside prepared workload");
     const auto &regions = region_components();
-    if (options.regions != regions || !valid_projection_components(options.kernels))
+    const auto &q4_regions = shifter::recipes::qwen4mo::region_components();
+    if ((options.regions != regions && options.regions != q4_regions) ||
+        !valid_projection_components(options.kernels))
         throw std::invalid_argument("unsupported or incomplete recipe component composition");
     for (const auto &layer : options.clipping) {
         if (layer.size() != 3)
@@ -2222,8 +2273,10 @@ PreparedRecipe::PreparedRecipe(const std::string &path, const RecipeOptions &opt
     // selected architecture against the prepared artifact, not its filename.
     artifact::Reader reader(path, proposal_path);
     auto arch = models::resolve_architecture(reader.directory());
-    if (arch != (options.architecture == "qwen3_5_moe" ? models::Architecture::Qwen3_5Moe
-                                                       : models::Architecture::Qwen3_5))
+    const auto expected_arch = options.architecture == "qwen4_moe"   ? models::Architecture::Qwen4Moe
+                             : options.architecture == "qwen3_5_moe" ? models::Architecture::Qwen3_5Moe
+                                                                     : models::Architecture::Qwen3_5;
+    if (arch != expected_arch)
         throw std::invalid_argument("recipe architecture differs from artifact");
     impl_ = std::make_unique<Impl>();
     const int tp_size = options.tensor_parallel;
@@ -2234,7 +2287,7 @@ PreparedRecipe::PreparedRecipe(const std::string &path, const RecipeOptions &opt
     }
     if (tp_size == 2) {
         if (arch == models::Architecture::Qwen3_5Moe)
-            throw std::invalid_argument("TP=2 is currently supported for dense qwen3_5 models");
+            throw std::invalid_argument("TP=2 is currently supported for qwen3_5 and qwen4_moe models");
         int count = 0;
         CUDA_CHECK(cudaGetDeviceCount(&count));
         if (ordinals[0] >= count || ordinals[1] >= count)
@@ -2261,6 +2314,7 @@ PreparedRecipe::PreparedRecipe(const std::string &path, const RecipeOptions &opt
             options.optimized_proposal ? ProposalHead::Optimized : ProposalHead::Full;
     }
     auto full_definition = q::read_definition(reader, pre_features, options.projection_activation_limits);
+    auto shared_ple      = q::PleHostTable::open(reader, full_definition->config().text);
 
     const auto make_rank = [&](int rank) {
         auto r = std::make_unique<RankEngine>(
@@ -2276,7 +2330,7 @@ PreparedRecipe::PreparedRecipe(const std::string &path, const RecipeOptions &opt
             binding_request(options.kernels, sq_verifier_role) == sq_wide_tiled_schedule,
             binding_request(options.kernels, gdn_replay_role) == gdn_fused_replay,
             direct_sq, rank == 0 ? startup_observer : nullptr,
-            rank, tp_size, full_definition);
+            rank, tp_size, full_definition, shared_ple);
         r->bind_regions(options.regions);
         r->bind_kernels(options.kernels);
         const bool three = options.shi_execution == "three-product-dynamic" ||

@@ -4,8 +4,6 @@
 
 namespace shifter_native::ops::detail::ple {
 namespace {
-constexpr int kChannelTiles = kChannels / 256;
-
 inline ConvArguments conv_arguments(const Tensor& residual, const Tensor& gated,
                                     const Tensor& kernel, const PleBatchView& batch,
                                     const ConstPleConvStateView& before,
@@ -22,7 +20,7 @@ inline ConvArguments conv_arguments(const Tensor& residual, const Tensor& gated,
             static_cast<const std::int32_t*>(batch.valid_columns.data),
             static_cast<const std::int32_t*>(current.offsets.data),
             static_cast<const std::int64_t*>(before.history.records.byte_offsets.data),
-            kChannels,
+            residual.ne[0] * kStreams,
             current.values.nb[1] / 2,
             current.values.nb[2] / 2,
             residual.ne[2],
@@ -34,36 +32,42 @@ inline unsigned conv_grid(std::int64_t count) {
     return static_cast<unsigned>(count < 65535 ? count : 65535);
 }
 
+template <int Features>
 void launch_tiled_conv(const ConvArguments& a, cudaStream_t stream) {
-    const auto tiles = (std::int64_t(a.tokens) + 7) / 8;
-    conv_add_tiled_kernel<128, 2, 8>
-        <<<conv_grid(tiles * a.batch * kChannelTiles), 128, 0, stream>>>(a);
+    constexpr int channel_tiles = (Features * kStreams) / 256;
+    const auto tiles            = (std::int64_t(a.tokens) + 7) / 8;
+    conv_add_tiled_kernel<Features, 128, 2, 8>
+        <<<conv_grid(tiles * a.batch * channel_tiles), 128, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <int Block, int Width>
+template <int Features, int Block, int Width>
 void launch_conv_add(const ConvArguments& a, cudaStream_t stream) {
-    const auto columns = std::int64_t(a.tokens) * a.batch;
-    conv_add_kernel<Block, Width><<<conv_grid(columns * kChannelTiles), Block, 0, stream>>>(a);
+    constexpr int channel_tiles = (Features * kStreams) / 256;
+    const auto columns          = std::int64_t(a.tokens) * a.batch;
+    conv_add_kernel<Features, Block, Width>
+        <<<conv_grid(columns * channel_tiles), Block, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <int Block, int Width, bool WithConv>
+template <int Features, int Block, int Width, bool WithConv>
 void launch_conv_norm(const ConvArguments& a, cudaStream_t stream) {
-    if constexpr (!WithConv) launch_tiled_conv(a, stream);
+    if constexpr (!WithConv) launch_tiled_conv<Features>(a, stream);
     const auto groups = std::int64_t(a.tokens) * a.batch * kStreams;
-    conv_norm_kernel<Block, Width, WithConv><<<conv_grid(groups), Block, 0, stream>>>(a);
+    conv_norm_kernel<Features, Block, Width, WithConv><<<conv_grid(groups), Block, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
 using ConvLaunch = void (*)(const ConvArguments&, cudaStream_t);
 
+template <int Features>
 ConvLaunch select_conv(const ConvArguments& a, bool paired, bool wide_history,
                        int multiprocessors) {
     const auto columns = std::int64_t(a.tokens) * a.batch;
     if (a.normalized) {
-        if (!paired) return launch_conv_norm<256, 1, true>;
-        if (columns * kStreams <= 2LL * multiprocessors) return launch_conv_norm<512, 2, true>;
+        if (!paired) return launch_conv_norm<Features, 256, 1, true>;
+        if (columns * kStreams <= 2LL * multiprocessors)
+            return launch_conv_norm<Features, 512, 2, true>;
 #if SHIFTER_NATIVE_TARGET_SPARK
         if (columns >= 1024) {
             bool aligned = wide_history;
@@ -71,16 +75,16 @@ ConvLaunch select_conv(const ConvArguments& a, bool paired, bool wide_history,
                 aligned &= reinterpret_cast<std::uintptr_t>(p) % 8 == 0;
             for (auto stride : {a.history_column, a.record_column, a.record_batch})
                 aligned &= stride % 4 == 0;
-            if (aligned) return launch_conv_norm<512, 4, true>;
+            if (aligned) return launch_conv_norm<Features, 512, 4, true>;
         }
 #else
         // Reuse across tokens pays for a separate norm launch in this extent range.
-        if (columns >= 1024 && columns <= 2304) return launch_conv_norm<256, 2, false>;
+        if (columns >= 1024 && columns <= 2304) return launch_conv_norm<Features, 256, 2, false>;
 #endif
-        return launch_conv_norm<256, 2, true>;
+        return launch_conv_norm<Features, 256, 2, true>;
     }
-    if (paired && a.tokens >= 128) return launch_tiled_conv;
-    return paired ? launch_conv_add<128, 2> : launch_conv_add<256, 1>;
+    if (paired && a.tokens >= 128) return launch_tiled_conv<Features>;
+    return paired ? launch_conv_add<Features, 128, 2> : launch_conv_add<Features, 256, 1>;
 }
 
 void execute_conv(const Tensor& residual, const Tensor& gated, const Tensor& kernel,
@@ -95,8 +99,13 @@ void execute_conv(const Tensor& residual, const Tensor& gated, const Tensor& ker
     const bool paired = pair_aligned(kernel) && field_aligned(before.history, 4) &&
                         pair_aligned(current.values) &&
                         (!norm_weight || pair_aligned(*norm_weight));
-    select_conv(args, paired, field_aligned(before.history, 8),
-                execution.multiprocessor_count())(args, execution.stream());
+    const auto launcher =
+        residual.ne[0] == 2048
+            ? select_conv<2048>(args, paired, field_aligned(before.history, 8),
+                                execution.multiprocessor_count())
+            : select_conv<2560>(args, paired, field_aligned(before.history, 8),
+                                execution.multiprocessor_count());
+    launcher(args, execution.stream());
 }
 } // namespace
 } // namespace shifter_native::ops::detail::ple

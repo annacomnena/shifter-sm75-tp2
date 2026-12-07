@@ -96,7 +96,8 @@ Bf16Launch select_bf16_a16_launch(std::int32_t n, std::int32_t k, std::int32_t t
         if (entry.n == n && entry.k == k) return entry.select(t);
     }
     if ((n == 5120 && (k == 3072 || k == 8704 || k == 10240)) ||
-        (k == 5120 && (n == 3072 || n == 512 || n == 1024 || n == 7168 || n == 8192 || n == 17408))) {
+        (k == 5120 && (n == 3072 || n == 512 || n == 1024 || n == 7168 || n == 8192 || n == 17408)) ||
+        ((k == 2048 || n == 2048) && (n > 0 && k > 0))) {
         return dense_bf16_head;
     }
     throw std::invalid_argument("bf16 linear: unsupported shape");

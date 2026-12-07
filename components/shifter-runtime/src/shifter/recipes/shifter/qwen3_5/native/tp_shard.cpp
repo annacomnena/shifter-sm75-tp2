@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <numeric>
 #include <span>
+#include "shifter/recipes/shared/native/common/parallel_weights.h"
+
 #include <stdexcept>
 #include <vector>
 
@@ -372,7 +375,7 @@ std::vector<std::byte> build_gdn_conv_parent(const artifact::Reader& reader, Sou
     return dst;
 }
 
-enum class Role { Replicate, RowSlice, ColSlice, GdnConv };
+enum class Role { Replicate, RowSlice, ColSlice, GdnConv, ExpertBanked, ZeroSharedDown };
 
 } // namespace
 
@@ -463,6 +466,15 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
             const std::array gu{d->gate, d->up};
             assign_row_group(gu);
             roles.at(d->down.index) = Role::ColSlice;
+        } else if (const auto* m = std::get_if<MoeWeights>(&b.ffn)) {
+            if (tp_rank == 1) {
+                roles.at(m->shared.down.index) = Role::ZeroSharedDown;
+            }
+            for (const auto& expert : m->experts) {
+                roles.at(expert.gate.index) = Role::ExpertBanked;
+                roles.at(expert.up.index)   = Role::ExpertBanked;
+                roles.at(expert.down.index) = Role::ExpertBanked;
+            }
         }
     };
 
@@ -472,6 +484,7 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
 
     SourceObjectCache cache(reader);
     for (std::size_t i = 0; i < n_weights; ++i) {
+        if (roles[i] == Role::ExpertBanked || roles[i] == Role::ZeroSharedDown) continue;
         for (const auto& p : full_def->parameter({i}).binding.parts) {
             cache.add_ref(p.object);
         }
@@ -505,6 +518,7 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
 
     // Map from source ObjectHandle index -> replicated GPU WeightParent* (handles shared emb/head).
     std::map<std::size_t, const WeightParent*> replicated_parents;
+    std::map<std::uint64_t, const WeightParent*> zero_shared_parents;
 
     // Collect grouped RowSlice weights
     std::vector<std::vector<WeightId>> groups(next_group);
@@ -555,6 +569,35 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
         const auto& ref  = full_def->parameter({i});
         const auto& full = full_refs[i];
         const auto& sshape = sharded_def->parameter({i}).shape;
+
+        if (roles[i] == Role::ExpertBanked) {
+            bound[i] = {full.name, full.source_objects, WeightView{ref.shape, {}}, full.uses};
+            continue;
+        }
+
+        if (roles[i] == Role::ZeroSharedDown) {
+            const auto& part = ref.binding.parts.front();
+            const auto& g    = reader.geometry(part.object);
+            const WeightParent* parent = nullptr;
+            auto it                    = zero_shared_parents.find(g.bytes);
+            if (it != zero_shared_parents.end()) {
+                parent = it->second;
+            } else {
+                device.bind_to_current_thread();
+                DeviceBuffer zero_buf(device.device(), g.bytes);
+                zero_buf.fill(0);
+                storage->stats.device_capacity_bytes += zero_buf.size();
+                storage->stats.device_object_count += 1;
+                storage->parents.push_back(
+                    {g, device.device(), static_cast<const std::byte*>(zero_buf.data()), {}});
+                storage->device_buffers.push_back(std::move(zero_buf));
+                parent = &storage->parents.back();
+                zero_shared_parents.emplace(g.bytes, parent);
+            }
+            bound[i] = {full.name, full.source_objects, WeightView{ref.shape, {{parent, 0, g.elements}}},
+                        full.uses};
+            continue;
+        }
 
         if (roles[i] == Role::Replicate) {
             WeightView view{ref.shape, {}};
@@ -608,8 +651,76 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
         bound[i] = {full.name, full.source_objects, std::move(view), full.uses};
     }
 
+    if (tp_rank == 0) {
+        std::fprintf(stderr,
+                     "[tp_shard rank=0] non_moe cap=%zu read=%zu objs=%zu n_weights=%zu\n",
+                     storage->stats.device_capacity_bytes, storage->stats.read_bytes,
+                     storage->stats.device_object_count, n_weights);
+    }
+    std::vector<ExpertBankSource> banks(full_def->expert_banks().size());
+    storage->resident_by_bank.resize(full_def->expert_banks().size());
+    if (!full_def->expert_banks().empty()) {
+        // Claim only placeholder parameter slots so select_weights materializes just
+        // this bank's EP expert slices without re-materializing all non-expert weights.
+        const std::vector<artifact::ParameterReference> expert_placeholders(3);
+        const auto shard_moe_block = [&](const BlockWeights& b) {
+            const auto* m = std::get_if<MoeWeights>(&b.ffn);
+            if (!m) return;
+            const auto& moe_cfg = std::get<MoeConfig>(cfg_text.ffn);
+            const auto range = partition_range(static_cast<std::uint32_t>(m->experts.size()),
+                                               static_cast<std::uint32_t>(tp_size),
+                                               static_cast<std::uint32_t>(tp_rank));
+            std::vector<std::uint32_t> owned_ids;
+            owned_ids.reserve(range.size);
+            for (std::uint32_t idx = 0; idx < range.size; ++idx) {
+                owned_ids.push_back(range.begin + idx);
+            }
+            if (m->bank.index >= full_def->expert_banks().size()) {
+                throw std::out_of_range("expert bank index out of range");
+            }
+            const auto& full_bank = full_def->expert_banks()[m->bank.index];
+            const ExpertWeightPartition part{
+                full_bank,
+                {WeightId{0}, WeightId{1}, WeightId{2}},
+                {owned_ids, {0, moe_cfg.moe_intermediate_size}}};
+            auto selected = select_weights(reader, expert_placeholders, {}, std::span(&part, 1),
+                                           device.device());
+            auto plan     = artifact::plan_materialization(reader, selected.requests);
+            const auto req_ids = plan.requests;
+            device.bind_to_current_thread();
+            auto art = artifact::materialize(reader, std::move(plan), device.transfer_view());
+            std::vector<WeightParent> parents(req_ids.size());
+            for (const auto id : req_ids) {
+                parents.at(id.index) = art.parent(id, device.device());
+            }
+            selected.expert_descriptions.at(0).count =
+                static_cast<std::uint32_t>(m->experts.size());
+            auto resident_vec =
+                bind_selected_experts(selected, req_ids, parents, device.device());
+            storage->stats.read_bytes += art.stats().read_bytes;
+            storage->stats.h2d_bytes += art.stats().h2d_bytes;
+            storage->stats.device_capacity_bytes += art.stats().device_capacity_bytes;
+            storage->stats.device_object_count += art.stats().device_object_count;
+            if (tp_rank == 0) {
+                std::fprintf(stderr,
+                             "[tp_shard rank=0] bank=%u art cap=%zu read=%zu h2d=%zu objs=%zu\n",
+                             m->bank.index, art.stats().device_capacity_bytes,
+                             art.stats().read_bytes, art.stats().h2d_bytes,
+                             art.stats().device_object_count);
+            }
+            storage->expert_artifacts.push_back(std::move(art));
+            storage->resident_by_bank.at(m->bank.index) =
+                std::make_unique<moe::ResidentExpertBank>(std::move(resident_vec.at(0)));
+            banks.at(m->bank.index).gate_up.layout = full_bank.gate_up.layout;
+            banks.at(m->bank.index).down.layout    = full_bank.down.layout;
+        };
+        for (const auto& layer : mw.text.layers) shard_moe_block(layer);
+        if (mw.mtp) shard_moe_block(mw.mtp->layer);
+    }
+
     return std::unique_ptr<ModelShard>(
-        new ModelShard(std::move(sharded_def), std::move(storage), std::move(bound), {}));
+        new ModelShard(std::move(sharded_def), std::move(storage), std::move(bound),
+                       std::move(banks)));
 }
 
 } // namespace shifter_native::models::qwen3_5

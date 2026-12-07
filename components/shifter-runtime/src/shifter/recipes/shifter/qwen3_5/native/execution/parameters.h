@@ -34,6 +34,8 @@ struct AttentionParameters {
     std::array<std::int32_t, 4> projection_rows;
     Tensor query_norm, key_norm;
     LinearParameters output;
+    std::optional<LinearParameters> index_qk_proj;
+    Tensor index_q_norm, index_k_norm;
 };
 
 struct GdnParameters {

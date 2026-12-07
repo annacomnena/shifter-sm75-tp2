@@ -12,7 +12,7 @@ void run(int schedule,py::dict pointers,int tokens,std::uintptr_t stream){
  ChannelMatrix shared{static_cast<unsigned char*>(ptr("sq")),nullptr,static_cast<__nv_bfloat16*>(ptr("sco"))};
  PquantA8Workspace a{static_cast<signed char*>(ptr("x")),static_cast<float*>(ptr("scales"))};
  a.outliers.counts=static_cast<int*>(ptr("counts"));a.outliers.columns=static_cast<int*>(ptr("columns"));a.outliers.values=static_cast<float*>(ptr("values"));
- const auto launch=[&]<int Rows>(){CUDA_CHECK(pdl::launch_dependent({dim3(128/Rows,tokens*9),dim3(128),0,reinterpret_cast<cudaStream_t>(stream)},channel_gu<true,8,true,false,true,Rows>,nullptr,static_cast<int*>(ptr("ids")),bank,shared,static_cast<float*>(ptr("act")),9,8,nullptr,0,true,a, static_cast<const float*>(nullptr)));};
+ const auto launch=[&]<int Rows>(){CUDA_CHECK(pdl::launch_dependent({dim3(128/Rows,tokens*9),dim3(128),0,reinterpret_cast<cudaStream_t>(stream)},channel_gu<4,true,8,true,false,true,Rows>,nullptr,static_cast<int*>(ptr("ids")),bank,shared,static_cast<float*>(ptr("act")),9,8,nullptr,0,true,a, static_cast<const float*>(nullptr)));};
  if (schedule == 2) {
     const auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
     const auto* ids = static_cast<const int*>(ptr("ids"));
@@ -156,7 +156,7 @@ void raw_a16(bool specialized, py::dict pointers, std::uintptr_t stream) {
     const auto* down_input = static_cast<const float*>(ptr("down_input"));
     const FloatContribution output{static_cast<float*>(ptr("down_output"))};
     const auto launch = [&]<bool Raw>() {
-        channel_gu<false, 8, false, false, false, 1, Raw>
+        channel_gu<8, false, 8, false, false, false, 1, Raw>
             <<<dim3(128,9),128,0,execution_stream>>>(
                 nullptr, ids, gu, shared(gu), gate_output, 9, 8, nullptr, 0, false, {}, gate_input);
         channel_dn<FloatContribution, false, 4, 8, false, false, false, Raw>

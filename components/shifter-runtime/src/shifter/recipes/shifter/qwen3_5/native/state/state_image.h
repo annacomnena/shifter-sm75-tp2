@@ -15,10 +15,26 @@ struct DFlashLocalStateSpec {
     std::int32_t head_dim  = 0;
 };
 
+struct PleConvStateSpec {
+    std::uint32_t layers  = 0;
+    std::int32_t channels = 0;
+    std::int32_t history  = 0;
+};
+
+struct IndexerTailStateSpec {
+    std::uint32_t layers         = 0;
+    std::uint32_t max_concurrency = 0;
+    std::int32_t head_dim        = 0;
+    std::int32_t compress_ratio   = 0;
+    std::int32_t rotary_dim       = 0;
+};
+
 struct StateImageSpec {
     LinearAttentionStateSpec linear;
     std::int32_t hidden = 0;
     std::optional<DFlashLocalStateSpec> dflash_local;
+    std::optional<PleConvStateSpec> ple_conv;
+    std::optional<IndexerTailStateSpec> indexer_tail;
 };
 
 struct StateImageDeviceLayout {
@@ -26,6 +42,11 @@ struct StateImageDeviceLayout {
     LinearAttentionStateLayout linear;
     StateField continuation_hidden;
     std::optional<CyclicKVCacheLayout> dflash_local;
+    std::optional<StateField> ple_conv;
+    std::optional<StateField> indexer_tail;
+    std::optional<StateField> indexer_tail_rotation;
+    std::optional<StateField> indexer_tail_count;
+    std::optional<StateField> indexer_committed_groups;
 };
 
 [[nodiscard]] StateImageDeviceLayout plan_state_image_layout(const StateImageSpec& spec);
@@ -51,12 +72,39 @@ public:
 
     [[nodiscard]] LayoutRegion dflash_local_group() const { return dflash_group_.value(); }
 
+    [[nodiscard]] bool has_ple_conv() const noexcept { return ple_conv_.has_value(); }
+
+    [[nodiscard]] StateFieldView ple_conv(std::uint32_t layer, const Tensor& offsets) const;
+
+    [[nodiscard]] Tensor ple_conv_tensor(std::uint32_t layer, std::int64_t offset) const;
+    [[nodiscard]] bool has_indexer_tail() const noexcept {
+        return indexer_tail_ && indexer_tail_rotation_ && indexer_tail_count_ &&
+               indexer_committed_groups_;
+    }
+    [[nodiscard]] StateField indexer_tail_field() const;
+    [[nodiscard]] StateField indexer_tail_rotation_field() const;
+    [[nodiscard]] StateField indexer_tail_count_field() const;
+    [[nodiscard]] StateField indexer_committed_groups_field() const;
+    [[nodiscard]] StateFieldView indexer_tail(std::uint32_t layer,
+                                               const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView indexer_tail_rotation(std::uint32_t layer,
+                                                       const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView indexer_tail_count(std::uint32_t layer,
+                                                    const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView indexer_committed_groups(std::uint32_t layer,
+                                                          const Tensor& offsets) const;
+
 private:
     StateImageStorage storage_;
     LinearAttentionStateView linear_;
     StateField hidden_;
     std::optional<CyclicKVCacheView> dflash_local_;
     std::optional<LayoutRegion> dflash_group_;
+    std::optional<StateField> ple_conv_;
+    std::optional<StateField> indexer_tail_;
+    std::optional<StateField> indexer_tail_rotation_;
+    std::optional<StateField> indexer_tail_count_;
+    std::optional<StateField> indexer_committed_groups_;
 };
 
 } // namespace shifter_native::models::qwen3_5

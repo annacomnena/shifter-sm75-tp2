@@ -35,6 +35,41 @@ struct AttentionConfig {
     }
 };
 
+// Qwen4's full-attention indexer. Its geometry is independent of the main
+// attention geometry. `token_budget` counts uncompressed token ranks; the
+// selection top-k itself operates on complete compression groups.
+struct IndexerConfig {
+    std::uint32_t num_heads      = 0;
+    std::uint32_t num_kv_heads   = 0;
+    std::uint32_t head_dim       = 0;
+    std::uint32_t token_budget   = 0;
+    std::uint32_t compress_ratio = 0;
+
+    [[nodiscard]] std::uint64_t query_width() const noexcept {
+        return std::uint64_t(num_heads) * head_dim;
+    }
+
+    [[nodiscard]] std::uint64_t key_width() const noexcept {
+        return std::uint64_t(num_kv_heads) * head_dim;
+    }
+
+    [[nodiscard]] std::uint64_t projection_width() const noexcept {
+        return query_width() + key_width();
+    }
+
+    [[nodiscard]] std::uint32_t group_budget() const noexcept {
+        return token_budget / compress_ratio;
+    }
+
+    [[nodiscard]] std::uint32_t tail_capacity() const noexcept {
+        return compress_ratio - 1;
+    }
+
+    [[nodiscard]] std::uint32_t visible_width() const noexcept {
+        return token_budget + tail_capacity();
+    }
+};
+
 struct RopeConfig {
     float rope_theta            = 0;
     float partial_rotary_factor = 0;
@@ -81,10 +116,14 @@ struct MoeConfig {
 // matched, which is the failure this field's comment exists to prevent.
 struct PleConfig {
     std::vector<std::uint32_t> layer_ids;
-    std::uint32_t embed_dim    = 0;
-    std::uint32_t conv_kernel  = 0;
-    std::uint32_t ngram_size   = 0;
-    std::uint32_t heads_per_ngram = 0;
+    std::uint32_t embed_dim                          = 0;
+    std::uint32_t conv_kernel                        = 0;
+    std::uint32_t ngram_size                         = 0;
+    std::uint32_t heads_per_ngram                    = 0;
+    std::uint32_t eos_token_id                       = 248044;
+    std::uint32_t ngram_vocab_size_base              = 10000000;
+    std::uint32_t make_ngram_vocab_size_divisible_by = 512;
+    std::uint32_t split_ngram_parts                  = 128;
 
     [[nodiscard]] std::uint32_t ngram_heads() const noexcept {
         return (ngram_size - 1) * heads_per_ngram;
@@ -117,6 +156,7 @@ struct TextConfig {
     std::uint32_t full_attention_layers   = 0;
     std::uint32_t linear_attention_layers = 0;
     std::optional<AttentionConfig> attention;
+    std::optional<IndexerConfig> indexer;
     std::optional<RopeConfig> rope_parameters;
     std::optional<GdnConfig> gdn;
     std::variant<DenseConfig, MoeConfig> ffn;

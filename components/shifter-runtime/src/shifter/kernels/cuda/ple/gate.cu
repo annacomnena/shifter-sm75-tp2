@@ -15,9 +15,11 @@ struct GateArguments {
     float epsilon;
 };
 
-template <int Block, int Width>
+template <int Features, int Block, int Width>
 __global__ void gate_kernel(const __grid_constant__ GateArguments a) {
-    constexpr int items = (kFeatures + Block * Width - 1) / (Block * Width);
+    constexpr int kFeatures = Features;
+    constexpr int kChannels = Features * kStreams;
+    constexpr int items     = (kFeatures + Block * Width - 1) / (Block * Width);
     constexpr int warps = Block / common::kWarpSize;
     __shared__ float sums[3][warps];
     __shared__ float scalar;
@@ -128,18 +130,29 @@ __global__ void gate_kernel(const __grid_constant__ GateArguments a) {
     }
 }
 
-template <int Block, int Width>
+template <int Features, int Block, int Width>
 void launch_gate(const GateArguments& args, cudaStream_t stream) {
     const auto groups = std::int64_t(args.tokens) * kStreams;
     const auto grid   = static_cast<unsigned>(groups < 65535 ? groups : 65535);
-    gate_kernel<Block, Width><<<dim3(grid, args.batch), Block, 0, stream>>>(args);
+    gate_kernel<Features, Block, Width><<<dim3(grid, args.batch), Block, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
 using GateLaunch = void (*)(const GateArguments&, cudaStream_t);
 
-GateLaunch select_gate(const GateArguments& a, bool paired) {
-    if (!paired) return launch_gate<256, 1>;
+GateLaunch select_gate(const GateArguments& a, int features, bool paired) {
+    if (features == 2048) {
+        if (!paired) return launch_gate<2048, 256, 1>;
+        bool wide = true;
+        for (const auto* p : {a.key, a.value, a.norm_key, a.norm_query, a.norm_conv,
+                              static_cast<const __nv_bfloat16*>(a.records)})
+            wide &= reinterpret_cast<std::uintptr_t>(p) % 16 == 0;
+        for (auto stride :
+             {a.key_token, a.key_batch, a.value_token, a.value_batch, a.record_token, a.record_batch})
+            wide &= stride % 8 == 0;
+        return wide ? launch_gate<2048, 256, 8> : launch_gate<2048, 256, 2>;
+    }
+    if (!paired) return launch_gate<2560, 256, 1>;
     bool wide = true;
     for (const auto* p : {a.key, a.value, a.norm_key, a.norm_query, a.norm_conv,
                           static_cast<const __nv_bfloat16*>(a.records)})
@@ -148,7 +161,7 @@ GateLaunch select_gate(const GateArguments& a, bool paired) {
          {a.key_token, a.key_batch, a.value_token, a.value_batch, a.record_token, a.record_batch})
         wide &= stride % 8 == 0;
     // A stream fits exactly one 16-byte vector per thread in the aligned route.
-    return wide ? launch_gate<320, 8> : launch_gate<256, 2>;
+    return wide ? launch_gate<2560, 320, 8> : launch_gate<2560, 256, 2>;
 }
 
 } // namespace
@@ -183,7 +196,7 @@ void ple_gate(const PleProjectionView& projected, const Tensor& residual,
     const bool paired = pair_aligned(projected.key) && pair_aligned(projected.value) &&
                         pair_aligned(parameters.norm_key) && pair_aligned(parameters.norm_query) &&
                         pair_aligned(parameters.norm_conv) && pair_aligned(records.values);
-    select_gate(args, paired)(args, execution.stream());
+    select_gate(args, residual.ne[0], paired)(args, execution.stream());
 }
 
 } // namespace shifter_native::ops

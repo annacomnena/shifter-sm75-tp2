@@ -72,14 +72,17 @@ public:
                            linear(w.shared.down)};
             out.profile = {
                 ops::routed_swiglu_profile(
-                    source.gate_up, source.down,
+                    source.gate_up.layout, source.down.layout,
                     dimension(std::get<MoeConfig>(profile_.config.text.ffn).num_experts_per_tok),
                     gate_up.policy(), down.policy()),
                 ops::swiglu_profile(out.shared)};
             out.bank                = w.bank;
             out.activation_divisors = {gate_up.activation_divisor(source.gate_up.layout.format),
                                        down.activation_divisor(source.down.layout.format)};
-            if (source.gate_up.parent->device.type() == DeviceType::CUDA) {
+            if (const auto* resident = model_.resident_expert_bank(w.bank.index)) {
+                out.resident = resident->view();
+                out.subset   = resident->subset();
+            } else if (source.gate_up.parent && source.gate_up.parent->device.type() == DeviceType::CUDA) {
                 out.resident = device_expert_bank(source.gate_up, source.down);
             }
             return out;
@@ -114,7 +117,9 @@ public:
         out.norm_query = tensor(w.norm_query);
         out.norm_conv  = tensor(w.norm_conv);
         out.conv_kernel = tensor(w.conv_kernel);
-        out.layer_multipliers = tensor(w.layer_multipliers);
+        if (w.layer_multipliers.index != std::numeric_limits<std::size_t>::max()) {
+            out.layer_multipliers = tensor(w.layer_multipliers);
+        }
         // Shards are dynamic: the count comes from the checkpoint's own split, and a
         // second PLE layer reads a different range of the same table.
         out.projection_rows = {rows[0], rows[1], rows[0], rows[0]};
@@ -123,8 +128,10 @@ public:
 
     BlockParameters block(const BlockWeights& w) const {
         BlockParameters out;
-        out.input_norm          = tensor(w.input_norm);
-        out.post_attention_norm = tensor(w.post_attention_norm);
+        if (w.input_norm.index != std::numeric_limits<std::size_t>::max())
+            out.input_norm = tensor(w.input_norm);
+        if (w.post_attention_norm.index != std::numeric_limits<std::size_t>::max())
+            out.post_attention_norm = tensor(w.post_attention_norm);
         out.ffn                 = ffn(w);
         if (const auto* a = std::get_if<AttentionWeights>(&w.mixer)) {
             const std::array inputs{model_.input(a->query), model_.input(a->key),
@@ -136,6 +143,28 @@ public:
             (void)ops::linear_split_workspace_capacity_bytes(projection, rows, 1, 1);
             out.mixer = AttentionParameters{std::move(projection), rows, tensor(a->query_norm),
                                             tensor(a->key_norm), linear(a->output)};
+            if (profile_.config.text.indexer) {
+                auto& attention = std::get<AttentionParameters>(out.mixer);
+                const auto& uses = model_.definition().uses(a->index_qk_proj);
+                const auto expected_input = "text/layers/" +
+                                            std::to_string(a->index_qk_proj.index) +
+                                            "/mixer_input";
+                bool matched = false;
+                for (std::size_t use = 0; use < uses.size(); ++use) {
+                    if (uses[use].input == expected_input) {
+                        attention.index_qk_proj =
+                            linear(WeightUseId{a->index_qk_proj, use});
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    throw std::invalid_argument(
+                        "index_qk_proj has no mixer_input model use");
+                }
+                attention.index_q_norm  = tensor(a->index_q_norm);
+                attention.index_k_norm  = tensor(a->index_k_norm);
+            }
             out.projection_prefetch =
                 prefetch(std::get<AttentionParameters>(out.mixer).projection, a->query);
         } else {
