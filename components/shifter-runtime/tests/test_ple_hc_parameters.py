@@ -342,6 +342,83 @@ def test_the_parser_rejects_bad_geometry():
     assert "hc_count must be at least two" in source
 
 
+_LOAD_TEXT = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+             / "shifter" / "qwen3_5" / "native" / "load" / "text.cpp")
+
+
+def test_ple_key_and_value_write_different_widths():
+    """key_proj writes count*hidden and value_proj hidden: that asymmetry is the block."""
+    text = _LOAD_TEXT.read_text()
+    ple = text[text.index("PleWeights bind_ple("):]
+    ple = ple[:ple.index("BlockWeights bind_block(")]
+    assert '{streams, ple.embed_dim}' in ple
+    assert '{hidden, ple.embed_dim}' in ple
+
+
+def test_the_conv_is_bound_as_a_kernel_not_a_matrix():
+    text = _LOAD_TEXT.read_text()
+    ple = text[text.index("PleWeights bind_ple("):]
+    ple = ple[:ple.index("BlockWeights bind_block(")]
+    assert "{streams, 1, ple.conv_kernel}" in ple
+
+
+def test_the_table_is_bound_once_per_shard():
+    text = _LOAD_TEXT.read_text()
+    ple = text[text.index("PleWeights bind_ple("):]
+    ple = ple[:ple.index("BlockWeights bind_block(")]
+    assert "shard_" in ple and "embedding_shards.push_back" in ple
+    assert "inline constexpr std::uint32_t kPleEmbeddingShards = 128" in text
+
+
+@missing_model
+def test_the_bound_shard_count_matches_the_checkpoint():
+    weight_map = _weight_map()
+    shards = [n for n in weight_map if "ngram_embedding.shard_" in n]
+    assert len(shards) == 128
+    text = _LOAD_TEXT.read_text()
+    assert "kPleEmbeddingShards = 128" in text
+
+
+def test_the_injection_is_conditional_on_the_checkpoint():
+    """The top-level mixer has no block_inject; binding a fourth tensor would fail."""
+    text = _LOAD_TEXT.read_text()
+    fn = text[text.index("HyperConnectionWeights bind_hyper_connection("):]
+    fn = fn[:fn.index("PleWeights bind_ple(")]
+    assert "if (injection) {" in fn
+    assert "out.block_inject =" in fn
+
+
+def test_layer_level_mixers_pass_injection_true():
+    """bind_block binds both layer-level mixers, which do carry the injection."""
+    text = _LOAD_TEXT.read_text()
+    block = text[text.index("BlockWeights bind_block("):]
+    block = block[:block.index("TextWeights bind_text(")]
+    assert 'bind_hyper_connection(b, config, p + "attn_", true)' in block
+    assert 'bind_hyper_connection(b, config, p + "mlp_", true)' in block
+
+
+def test_the_ple_selection_is_the_single_one_indexed_conversion():
+    """A second conversion site would let the two conventions drift apart."""
+    text = _LOAD_TEXT.read_text()
+    block = text[text.index("BlockWeights bind_block("):]
+    block = block[:block.index("TextWeights bind_text(")]
+    assert "if (id - 1 == layer_index)" in block
+    assert block.count("- 1 ==") == 1, "more than one one-indexed conversion"
+
+
+def test_the_layer_loop_passes_its_index():
+    text = _LOAD_TEXT.read_text()
+    assert 'config.layer_types[i], i))' in text
+
+
+def test_the_mtp_block_passes_its_own_index():
+    """Passing the text index would bind the wrong table range on a speculative layer."""
+    mtp = _LOAD_TEXT.parent / "mtp.cpp"
+    if not mtp.exists():
+        pytest.skip("mtp bindings not present")
+    assert "MixerKind::FullAttention, 0)" in mtp.read_text()
+
+
 def test_parameters_still_compile(tmp_path, quant_cuda_include):
     """The header must survive a real compile: a missing include is not a test failure."""
     nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")

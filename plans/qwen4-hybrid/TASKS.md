@@ -188,6 +188,7 @@ threshold = 6*sqrt(energy/K)
 | FUSE-01 | RegionBindings 加 PLE/HC 域 | FUSION-ASSESSMENT | **PASS**（8 项；★ `ple_lookup` 真名是 `ngram_embedding_lookup`；★ `hc_combine_norm` 重载使 decltype 歧义）| `REPORTS/FUSE-01.md` |
 | FUSE-02 | PLE/HC 权重定义与装填 | FUSE-03 | **PASS（装填层）**（20 项；★ 表是 128 分片 vector；★ `block_inject` 用未设 WeightId 表示缺失）| `REPORTS/FUSE-02.md` |
 | FUSE-02b | TextConfig 的 PLE/HC 几何解析 | FUSE-02 | **PASS（config 层）**（27 项；★ 派生访问器而非常量；★ 1-indexed 保持原样；★ 复刻官方两条拒绝规则）| `REPORTS/FUSE-02B.md` |
-| FUSE-02c | artifact 定义层（safetensors 名）+ TextRun 层循环 | FUSE-02b | **待做** | — |
+| FUSE-02c | artifact 定义层（safetensors 名 → WeightId）| FUSE-02b | **PASS（定义层）**（36 项；★ key/value 宽度不对称是块的本质；★ conv 是 kernel 非矩阵（否则高 2048×）；★ 1-indexed 转换全文件 1 处）| `REPORTS/FUSE-02C.md` |
+| FUSE-02d | TextRun 层循环调用 PLE/HC + workspace | FUSE-02c | **待做**（需 workspace 规划；无 fused golden）| — |
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |

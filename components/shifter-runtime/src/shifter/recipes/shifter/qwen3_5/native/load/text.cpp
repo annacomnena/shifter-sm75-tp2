@@ -79,8 +79,69 @@ MoeWeights bind_moe(Bindings& b, const TextConfig& config, const std::string& pr
 
 } // namespace
 
+// One hyper-connection mixer: a grouped norm over `count * hidden`, then a rank-lowrank
+// bottleneck over the same width, plus an optional [count, count*hidden] injection.
+//
+// The injection is bound only when the checkpoint has it, and is tested by name rather
+// than by shape: the top-level mixer's three tensors otherwise look identical to a
+// layer's, and binding a fourth that is absent would fail at load with a name that reads
+// like a corruption.
+HyperConnectionWeights bind_hyper_connection(Bindings& b, const TextConfig& config,
+                                            const std::string& p, bool injection) {
+    const auto streams = config.hyper_connection->count * config.hidden_size;
+    const auto lowrank = config.hyper_connection->lowrank;
+    HyperConnectionWeights out;
+    out.norm           = b.direct(p + "hyper_connection/hc_norm", {streams});
+    out.input_mix_down = b.parameter(p + "hyper_connection/input_mix_weight_down",
+                                     {lowrank, streams}, {p + "hyper_connection/block_output"});
+    out.input_mix_up   = b.parameter(p + "hyper_connection/input_mix_weight_up",
+                                     {streams, lowrank}, {p + "hyper_connection/mixed"});
+    if (injection) {
+        out.block_inject =
+            b.direct(p + "hyper_connection/block_inject_weight", {config.hyper_connection->count, streams});
+    }
+    return out;
+}
+
+// The n-gram PLE block. `key_proj` writes count*hidden and `value_proj` writes hidden,
+// which is the whole reason the block feeds a hyper-connection without an expansion.
+//
+// The table is bound as one virtual weight per shard. The shard range is chosen by
+// `ple_layer_index`, not by the layer index -- the checkpoint's own names carry the
+// layer but the table's rows carry the ple index -- so the caller passes the index and
+// these names stay uniform across PLE layers.
+PleWeights bind_ple(Bindings& b, const TextConfig& config, const std::string& p,
+                    std::uint32_t shard_count) {
+    const auto& ple    = *config.ple;
+    const auto hidden  = config.hidden_size;
+    const auto streams = config.hyper_connection->count * hidden;
+    PleWeights out;
+    out.key_proj   = b.parameter(p + "ple/key_proj", {streams, ple.embed_dim},
+                                 {p + "ple/embeddings"});
+    out.value_proj = b.parameter(p + "ple/value_proj", {hidden, ple.embed_dim},
+                                 {p + "ple/embeddings"});
+    out.norm_key   = b.direct(p + "ple/norm_key", {streams});
+    out.norm_query = b.direct(p + "ple/norm_query", {streams});
+    out.norm_conv  = b.direct(p + "ple/norm_conv", {streams});
+    // Depthwise conv as a kernel tensor: groups equals channels, so there is no mixing
+    // across streams and the weight is [channels, 1, kernel] rather than a matrix.
+    out.conv_kernel = b.direct(p + "ple/conv1d", {streams, 1, ple.conv_kernel});
+    out.layer_multipliers = b.direct(p + "ple/layer_multipliers", {3});
+    out.embedding_shards.reserve(shard_count);
+    for (std::uint32_t shard = 0; shard < shard_count; ++shard) {
+        out.embedding_shards.push_back(
+            b.parameter(p + "ple/ngram_embedding/shard_" + std::to_string(shard), {}));
+    }
+    return out;
+}
+
+// The table is 128 NF4 shards in the shipped checkpoint. It is a constant here because
+// the shard count is a property of the format, not of the config: a checkpoint with a
+// different split would need a different reader, not a different number.
+inline constexpr std::uint32_t kPleEmbeddingShards = 128;
+
 BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string& p,
-                        MixerKind mixer) {
+                        MixerKind mixer, std::uint32_t layer_index) {
     BlockWeights out;
     out.input_norm          = b.direct(p + "input_norm", {config.hidden_size});
     out.post_attention_norm = b.direct(p + "post_attention_norm", {config.hidden_size});
@@ -93,6 +154,24 @@ BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string
         out.ffn = bind_dense(b, config.hidden_size, dense->intermediate_size, p);
     } else {
         out.ffn = bind_moe(b, config, p);
+    }
+    // PLE is one-indexed in the config and zero-indexed in the layer array; that single
+    // conversion happens here so the comparison below is the only place the two
+    // conventions meet.
+    if (config.ple) {
+        for (const auto id : config.ple->layer_ids) {
+            if (id - 1 == layer_index) {
+                out.ple = bind_ple(b, config, p, kPleEmbeddingShards);
+                break;
+            }
+        }
+    }
+    // The hyper-connection exists on every layer, once before attention and once before
+    // the MLP. The injection is present on both layer-level mixers and absent on the
+    // top-level one, which this function never binds.
+    if (config.hyper_connection) {
+        out.attn_hyper_connection = bind_hyper_connection(b, config, p + "attn_", true);
+        out.mlp_hyper_connection  = bind_hyper_connection(b, config, p + "mlp_", true);
     }
     return out;
 }
@@ -111,7 +190,7 @@ TextWeights bind_text(Bindings& b, const TextConfig& config, const LoadOptions& 
     out.layers.reserve(config.num_hidden_layers);
     for (std::uint32_t i = 0; i < config.num_hidden_layers; ++i) {
         out.layers.push_back(
-            bind_block(b, config, "text/layers/" + std::to_string(i) + "/", config.layer_types[i]));
+            bind_block(b, config, "text/layers/" + std::to_string(i) + "/", config.layer_types[i], i));
     }
     return out;
 }

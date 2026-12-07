@@ -17,8 +17,13 @@ namespace shifter_native::models::qwen3_5::loading {
 [[nodiscard]] DenseWeights bind_dense(Bindings& bindings, std::uint64_t hidden,
                                       std::uint64_t intermediate, const std::string& prefix,
                                       bool draft = false);
+// `layer_index` is the zero-based position in the layer array. It is needed for the two
+// Qwen4 stages: PLE is selected by a one-indexed config list, and that comparison is the
+// only place the two conventions meet. The MTP block passes the index it occupies so a
+// checkpoint with PLE on the speculative layer binds it the same way.
 [[nodiscard]] BlockWeights bind_block(Bindings& bindings, const TextConfig& config,
-                                      const std::string& prefix, MixerKind mixer);
+                                      const std::string& prefix, MixerKind mixer,
+                                      std::uint32_t layer_index);
 [[nodiscard]] TextWeights bind_text(Bindings& bindings, const TextConfig& config,
                                     const LoadOptions& options);
 
