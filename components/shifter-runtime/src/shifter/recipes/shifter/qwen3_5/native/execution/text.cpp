@@ -110,6 +110,22 @@ TextRun::TextRun(TextExecutionView execution, TextInputs inputs, TextStateUpdate
         features_ = *features;
     }
     residual_ = view_.workspace.alloc(DType::BF16, {channels, columns});
+    // A hyper-connected model keeps hc_count residual streams, so the residual is
+    // hc_count times wider than hidden_size once FUSE-02d lands. The feature sink's
+    // contract -- hidden_size rows per layer -- was written for a single-stream model,
+    // and no draft checkpoint states what a hyper-connected one would train against.
+    //
+    // Refusing rather than reducing: truncation, a mean over the streams, and an hc_mix
+    // are all different tensors, and none of them is what the not-yet-existing DFlash2
+    // checkpoint would have been trained to consume. The width has to come from that
+    // checkpoint's feature_projection columns, not from a guess made here.
+    //
+    // Qwen3.5 has no hyper_connection, so this never fires for it.
+    if (features_ && config.hyper_connection) {
+        throw std::invalid_argument(
+            "Main feature sink is unsupported on a hyper-connected model: the residual is "
+            "hc_count times hidden_size wide and no draft checkpoint defines the capture");
+    }
 }
 
 void TextRun::prefix() {
@@ -333,6 +349,15 @@ void TextRun::post_mixer(std::uint32_t layer) {
 
 void TextRun::capture_features(std::uint32_t layer) {
     if (!features_) return;
+    // The copy below derives its per-layer stride from residual_.ne[0]. On a
+    // hyper-connected model that is hc_count * hidden_size while the sink was allocated
+    // for hidden_size, so `feature * residual_.ne[0]` would index past the sink and the
+    // row width would overrun the target. The constructor refuses this combination; this
+    // second check is here because the guillotine is the arithmetic below, not the option.
+    if (view_.parameters.profile->config.text.hyper_connection) {
+        throw std::invalid_argument(
+            "Main feature capture is unsupported on a hyper-connected model");
+    }
     const auto found = std::find(features_->layers.begin(), features_->layers.end(), layer);
     if (found == features_->layers.end()) return;
     const auto feature = static_cast<std::int32_t>(found - features_->layers.begin());

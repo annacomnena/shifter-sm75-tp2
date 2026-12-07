@@ -419,6 +419,63 @@ def test_the_mtp_block_passes_its_own_index():
     assert "MixerKind::FullAttention, 0)" in mtp.read_text()
 
 
+_TEXT_CPP = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "recipes"
+            / "shifter" / "qwen3_5" / "native" / "execution" / "text.cpp")
+
+
+def test_a_hyper_connected_model_refuses_a_feature_sink():
+    """Fail closed: the residual is hc_count * hidden, the sink was sized for hidden.
+
+    Truncating, averaging the streams, and running an hc_mix are three different tensors
+    and none is what a DFlash2 checkpoint would have trained against. There is no such
+    checkpoint, so the width cannot be decided here.
+    """
+    text = _TEXT_CPP.read_text()
+    assert "if (features_ && config.hyper_connection) {" in text
+    assert "Main feature sink is unsupported on a hyper-connected model" in text
+    assert "throw std::invalid_argument" in text
+
+
+def test_the_refusal_names_the_reason_not_just_the_condition():
+    """A bare "unsupported" would read as an unfinished feature rather than a decision."""
+    text = _TEXT_CPP.read_text()
+    message = text[text.index("Main feature sink is unsupported"):]
+    message = message[:message.index(");")]
+    for reason in ("hc_count times hidden_size", "no draft checkpoint"):
+        assert reason in message, f"the message does not state {reason}"
+
+
+def test_the_capture_path_is_guarded_too():
+    """The constructor refuses the pair; this guards the arithmetic that would overrun."""
+    text = _TEXT_CPP.read_text()
+    capture = text[text.index("void TextRun::capture_features("):]
+    capture = capture[:capture.index("void TextRun::finish(")]
+    assert "config.text.hyper_connection" in capture
+    assert "Main feature capture is unsupported on a hyper-connected model" in capture
+    # And the refinement stays, so it is not only arithmetic after the fact.
+    assert "if (!features_) return;" in capture
+
+
+def test_the_guard_precedes_the_overrunning_stride():
+    """`feature * residual_.ne[0]` is the guillotine; the check must come before it."""
+    text = _TEXT_CPP.read_text()
+    capture = text[text.index("void TextRun::capture_features("):]
+    capture = capture[:capture.index("void TextRun::finish(")]
+    guard = capture.index("Main feature capture is unsupported")
+    # The slice offset is the first place the width becomes an index into the sink.
+    stride = capture.index("features_->features.slice(")
+    assert guard < stride, "the guard must precede the slice that would overrun"
+
+
+def test_qwen3_5_still_accepts_a_feature_sink():
+    """The guard is keyed on hyper_connection being present, and Qwen3.5 has none."""
+    text = _TEXT_CPP.read_text()
+    assert "config.hyper_connection" in text
+    # The existing single-stream geometry check is untouched.
+    assert "features->features.ne[0] !=" in text
+    assert "* static_cast<std::int64_t>(features->layers.size())" in text
+
+
 def test_parameters_still_compile(tmp_path, quant_cuda_include):
     """The header must survive a real compile: a missing include is not a test failure."""
     nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")
