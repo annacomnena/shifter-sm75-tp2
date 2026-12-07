@@ -94,13 +94,51 @@ return mixed_input, hyper_input, injection_weights   # 返回三件套
 **所有读写 `residual_` 的代码都要重新审视**，共 7 处，其中 TP allreduce
 （第 6 项）**语义未定**。
 
-## 8. 未验证的三个关键点
+## 8. 三个关键点：两个已定，一个待定
 
-| 项 | 为什么未定 |
-|---|---|
-| **TP allreduce 的宽度** | 若在 4 流上 allreduce，通信量 ×4；若先在 `mixed` 上，则不变。**官方单卡代码不体现，需从 TP 语义推导** |
-| **feature sink 捕获宽度** | 每层捕获 `hidden`（8192）还是 `mixed`（2048）？影响所有下游 |
-| **PLE 的 `hidden` 输入** | PLE 的 `norm_query` 作用在 `hidden[8192]` 上（`query_normed`），与 `norm_key` 对 `key_proj` 输出同理 |
+### 8.1 ✅ TP allreduce 的宽度 —— 硬约束决定必须在 2048 上
+
+`p2p_allreduce.cu:114`：
+
+```cpp
+if (residual.dtype != DType::BF16 || residual.ne[0] != tp.hidden_size || ...)
+    throw std::invalid_argument("p2p_allreduce_residual_bf16: invalid residual shape or dtype");
+```
+
+`TpP2pState::hidden_size`（`p2p_allreduce.h:17`）**构造时固定**，
+`local_slot_tensor` 也按 `{hidden_size, tokens}` 建。
+
+**结论：allreduce 只能在 `[2048,T]` 上。在 4 流上会直接抛校验失败。**
+
+**这不是设计偏好，是硬约束**。所以 HC 的 TP 放置只能是：
+
+```
+hc_mix → mixed[2048] → 块 → allreduce(mixed) → hc_combine → residual[8192]
+```
+
+**通信量不变**（2048，与现有 Qwen3.5 完全一致）。
+
+### 8.2 ✅ 4 流残差在 TP2 下是复制的
+
+证据链：allreduce 的**目标**是 `residual.ne[0] == 2048` 的完整张量，
+所以 `residual_` 在 TP2 下**每卡一份完整拷贝**（这是现状，不是新变化）。
+
+4 流则每卡 8192 宽，**未分片**：
+| chunk | 4 流 residual/卡 | 若分片本可 |
+|---|---|---|
+| 2048 | 32.0 MiB | 16.0 |
+| 512 | 8.0 MiB | 4.0 |
+
+**chunk=2048 时 32 MiB 占 22 GiB 预算的 0.14%** —— 可接受但需记账。
+
+### 8.3 ❌ feature sink 捕获宽度 —— 仍未定
+
+每层 `capture_features(layer)` 捕获的是 `residual_`（改后为 8192）
+还是块输出（2048）？**官方 `_can_record_outputs` 记 `Qwen4MoeTextDecoderLayer`**，
+其输出是 `hidden`（8192）。**但我方 Q4-04 的 feature 机制是为 Qwen3.5 的
+2048 设计的**，宽度变化会影响下游所有 feature 消费者。
+
+**这一项需要先读我方 feature 的消费者代码，本任务未做。**
 
 ## 9. 实测依据
 
