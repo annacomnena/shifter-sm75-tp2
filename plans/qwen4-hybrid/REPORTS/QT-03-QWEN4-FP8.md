@@ -1,0 +1,25 @@
+# QT-03：官方 Qwen4 FP8 单专家转换
+
+官方 `Qwen4-35B-A3B-FP8` 的第 0 层、第 0 个 routed expert 的 gate、up 和 down 已离线转换成原生 W8 与 W4 对象。编码使用仓库内的 `int8-channel-v1` 和 `sq4-g8-a1s1-v1`，以原始权重拟合 BF16 channel scale，关闭旋转，在 CPU 上运行。转换未使用训练、校准数据或 GPU。
+
+## 对拍结果
+
+Gate 和 up 的权重形状为 `[512,2048]`，尺度形状为 `[4,16]`。Down 的权重形状为 `[2048,512]`，尺度形状为 `[16,4]`。按 `128×128` 块乘 `weight_scale_inv`，三个矩阵的 FP32 结果与 Transformers 的 `_dequantize_fp8_weight` 逐元素一致。
+
+| 投影 | W8 相对 L2 | W4 相对 L2 | W8 字节 | W4 字节 |
+|---|---:|---:|---:|---:|
+| Gate | 1.143% | 8.738% | 1,065,984 | 574,464 |
+| Up | 1.049% | 8.516% | 1,065,984 | 574,464 |
+| Down | 0.831% | 8.229% | 1,069,056 | 577,536 |
+| 合计 | | | 3,201,024 | 1,726,464 |
+
+原生对象以 `encoded_size()` 核对，包含 M128 布局中的输入和输出 scale 及 W4 状态位。W4 对象总字节比 W8 少约 46.1%。六个对象经 `ArtifactWriter` 落盘后，原生 C++ `Reader` 均通过对象校验和读取。Python 将落盘字节反解回 codec 表示，所得 FP32 权重与编码器直接解码的结果逐元素一致。
+
+## 复现
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/quantization/qwen4_expert_artifact.py \
+  models/Qwen4-35B-A3B-FP8 "$(mktemp -d)/expert.shiftr"
+```
+
+本次 CPU 运行约 60 秒，同时生成两档精度。这个时间来自一个专家的一次单进程运行。全量转换仍需单独测吞吐、峰值临时空间与恢复行为。产物是六个权重对象的验证 artifact，使用空模型绑定。EP2 bank 装填、真实 SM75 GEMM、全量模型转换以及 logits、PPL 与 KL 都待验证。
