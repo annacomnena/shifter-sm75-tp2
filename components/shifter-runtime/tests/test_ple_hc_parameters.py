@@ -476,6 +476,78 @@ def test_qwen3_5_still_accepts_a_feature_sink():
     assert "* static_cast<std::int64_t>(features->layers.size())" in text
 
 
+def test_the_text_parameters_carry_the_final_mixer():
+    text = _PARAMS.read_text()
+    block = text[text.index("struct TextParameters"):]
+    block = block[:block.index("};")]
+    assert "std::optional<HyperConnectionParameters> hyper_connection_mixer" in block
+    # final_norm stays a plain tensor so Qwen3.5 is unchanged, but it is absent on Qwen4.
+    assert "Tensor final_norm" in block
+
+
+def test_the_norm_and_the_mixer_are_alternatives_not_a_sequence():
+    """Qwen4 has neither final_norm nor model.norm; binding both would fail at load."""
+    text = _LOAD_TEXT.read_text()
+    fn = text[text.index("TextWeights bind_text("):]
+    fn = fn[:fn.index("return out;")]
+    assert "if (!config.hyper_connection)" in fn
+    assert 'b.direct("text/final_norm"' in fn
+    assert "if (config.hyper_connection)" in fn
+    assert "bind_hyper_connection(b, config, \"text/\", false)" in fn
+
+
+def test_the_final_mixer_binds_without_an_injection():
+    """use_combine=False is the absence of the block being injected into."""
+    text = _LOAD_TEXT.read_text()
+    fn = text[text.index("TextWeights bind_text("):]
+    fn = fn[:fn.index("return out;")]
+    assert "false)" in fn, "the final mixer must not bind an injection"
+
+
+@missing_model
+def test_qwen4_has_no_final_norm_in_the_checkpoint():
+    """The whole reason finish() differs: the tensors are not there."""
+    weight_map = _weight_map()
+    assert not [n for n in weight_map if "final_norm" in n], "a final norm appeared"
+    # Text-side non-layer norms: exactly one, the top-level mixer's. The MTP block has
+    # its own norms and is a separate stack, so it is excluded rather than folded in --
+    # the same partition the hyper-connection tensor count needed.
+    text_norms = [n for n in weight_map
+                  if n.startswith("model.language_model.") and "norm" in n
+                  and "layers" not in n]
+    assert text_norms == ["model.language_model.hyper_connection_mixer.hc_norm.weight"], text_norms
+    # The MTP block carries its own layer norms and indexer norms, so its count is not
+    # the point here -- only that the text-side answer is one, and that no final norm
+    # exists anywhere.
+    assert [n for n in weight_map if n.startswith("mtp.") and "norm" in n]
+
+
+@missing_model
+def test_the_final_mixer_has_exactly_three_tensors():
+    names = [n for n in _weight_map()
+             if n.startswith("model.language_model.hyper_connection_mixer")]
+    members = {n.rsplit(".", 2)[-2] for n in names}
+    assert len(names) == 3
+    assert members == {"hc_norm", "input_mix_weight_down", "input_mix_weight_up"}
+
+
+@missing_model
+def test_the_hyper_connection_parameter_count_includes_the_final_mixer():
+    """343,023,616 for text: 80 layer sets plus the top-level three.
+
+    FUSE-03 recorded 338,821,120 as "80 sets", which omits the top-level mixer's
+    4,202,496 -- the same accounting mistake, one set short.
+    """
+    config = _text_config()
+    lowrank, streams = config["hc_lowrank"], config["hc_count"] * config["hidden_size"]
+    per_set = streams + 2 * lowrank * streams + config["hc_count"] * streams
+    top = streams + 2 * lowrank * streams
+    assert per_set == 4235264
+    assert top == 4202496
+    assert 80 * per_set + top == 343023616
+    assert 80 * per_set == 338821120, "the number FUSE-03 quoted"
+
+
 def test_parameters_still_compile(tmp_path, quant_cuda_include):
     """The header must survive a real compile: a missing include is not a test failure."""
     nvcc = Path("/usr/local/cuda-13.0/bin/nvcc")

@@ -115,11 +115,18 @@ void TextRun::finish() {
 | `hc_mix` 几何 | **通用**，无需改 |
 | 新增 Xid | **0** |
 
-## 9. 遗留
+## 9. 已补（本任务续）
+
+- `TextWeights::hyper_connection_mixer`（optional）
+- `TextParameters::hyper_connection_mixer`（optional）
+- `bind_text`：`final_norm` 与 mixer **二选一**（非先后）
+- `RegionBindings::hc_final_mix`（`HcFinalMix` 显式类型，因重载）
+
+## 10. 遗留
 
 | 项 | 说明 |
 |---|---|
-| **`parameters.cpp` 未绑顶端 mixer** | `TextParameters` 只有 `layers`，无顶端 mixer 域 |
-| `hc_mix` 未绑入 `RegionBindings` | 只绑了 3 个 entry |
-| FUSE-03 报告的数字 | **已修正**，但那份报告本身未改（本任务在 TASKS 记修正）|
-| finish 实现在哪 | 需 FUSE-02d；本任务只判语义 |
+| **FUSE-03 报告的原始数字** | 未回改那份报告本体，修正记在 TASKS 与本报告 |
+| **`finish()` 的实现** | 语义已定，代码未写（FUSE-02d）|
+| `hc_mix` 的 workspace 容量 | `hc_mix_workspace_capacity_bytes` 存在，未接入 workspace 规划 |
+| 顶端 mixer 的 4 流 → 2048 | `finish` 需 `normalized[8192]` 的输入，即层末的 combine 输出 |

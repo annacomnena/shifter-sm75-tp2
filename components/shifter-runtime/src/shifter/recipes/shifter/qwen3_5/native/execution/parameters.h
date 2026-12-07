@@ -95,8 +95,12 @@ struct BlockParameters {
 struct TextParameters {
     Weight token_embedding;
     LinearParameters output_head;
+    // Absent on Qwen4, which ends with the mix below rather than a normalization.
     Tensor final_norm;
     std::vector<BlockParameters> layers;
+    // The final mix. It carries no injection, so it is the only hyper-connection pair
+    // whose block_inject is always empty, and finish() reads that as "emit the sample".
+    std::optional<HyperConnectionParameters> hyper_connection_mixer;
 };
 
 struct MtpProjectionParameters {

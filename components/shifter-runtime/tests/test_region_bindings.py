@@ -23,7 +23,7 @@ _HC = _SRC / "shifter" / "native" / "include" / "shifter_native" / "ops" / "gate
 def test_bindings_declare_the_two_new_stages():
     text = _BINDINGS.read_text()
     for member in ("ple_lookup", "ple_gate", "ple_conv", "hc_expand_norm",
-                   "hc_grouped_norm", "hc_combine"):
+                   "hc_grouped_norm", "hc_combine", "hc_final_mix"):
         assert member in text, f"{member} missing from RegionBindings"
 
 
@@ -36,7 +36,7 @@ def test_the_new_entries_default_to_null():
     """
     text = _BINDINGS.read_text()
     for member in ("ple_lookup", "ple_gate", "ple_conv", "hc_expand_norm",
-                   "hc_grouped_norm", "hc_combine"):
+                   "hc_grouped_norm", "hc_combine", "hc_final_mix"):
         line = next(l for l in text.splitlines() if member in l and "=" in l)
         assert "= nullptr" in line, f"{member} does not default to null: {line}"
 
@@ -50,6 +50,22 @@ def test_the_shared_eight_entries_are_unchanged():
                   "gdn_update = &gdn_projection_update",
                   "gdn_record = &gdn_projection_record"):
         assert entry in text, f"{entry} was modified"
+
+
+def test_the_final_mix_is_bound_by_named_type():
+    """hc_mix is overloaded, so decltype on the address is ambiguous -- same as hc_combine."""
+    text = _BINDINGS.read_text()
+    assert "using HcFinalMix = void (*)" in text
+    assert "HcFinalMix hc_final_mix = nullptr" in text
+    assert "decltype(&ops::hc_mix)" not in text
+
+
+def test_the_final_mix_has_two_overloads():
+    """The final form takes HcFinalMixWeights; the ordinary one takes HcMixWeights."""
+    hc = (_REPO / "components" / "shifter-runtime" / "src" / "shifter" / "native"
+          / "include" / "shifter_native" / "ops" / "gated_residual.h").read_text()
+    assert hc.count("void hc_mix(") == 2
+    assert "HcFinalMixWeights" in hc and "HcMixWeights" in hc
 
 
 def test_ple_lookup_is_the_real_function_name():

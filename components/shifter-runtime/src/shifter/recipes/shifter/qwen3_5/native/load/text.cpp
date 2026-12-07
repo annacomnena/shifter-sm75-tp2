@@ -186,7 +186,19 @@ TextWeights bind_text(Bindings& b, const TextConfig& config, const LoadOptions& 
     }
     out.output_head = b.parameter("text/output_head", {config.vocab_size, config.hidden_size},
                                   std::move(head_inputs));
-    out.final_norm  = b.direct("text/final_norm", {config.hidden_size});
+    // Qwen4 has no final norm -- the checkpoint carries neither final_norm nor
+    // model.norm, and the top-level mixer is the last text-side operation. Binding it
+    // unconditionally would fail at load on a name the checkpoint does not have, so the
+    // norm and the mixer are alternatives rather than a sequence.
+    if (!config.hyper_connection) {
+        out.final_norm = b.direct("text/final_norm", {config.hidden_size});
+    }
+    if (config.hyper_connection) {
+        // use_combine=False: no injection, because no block follows. The bound tensors
+        // are exactly the three the checkpoint has at this prefix.
+        out.hyper_connection_mixer =
+            bind_hyper_connection(b, config, "text/", false);
+    }
     out.layers.reserve(config.num_hidden_layers);
     for (std::uint32_t i = 0; i < config.num_hidden_layers; ++i) {
         out.layers.push_back(

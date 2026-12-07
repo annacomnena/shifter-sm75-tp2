@@ -52,6 +52,13 @@ struct RegionBindings {
     using HcCombineNorm = void (*)(const Tensor&, const Tensor&, const Tensor&, float,
                                    Tensor&, Tensor&, CudaExecutionView);
     HcCombineNorm hc_combine = nullptr;
+
+    // The final mix. `hc_mix` is overloaded on whether an injection is produced, so the
+    // type is named rather than deduced: the final form writes one 2048 sample and the
+    // ordinary form writes a block input plus its four injection weights.
+    using HcFinalMix = void (*)(const Tensor&, const ops::HcFinalMixWeights&,
+                                MemoryArena&, Tensor&, CudaExecutionView);
+    HcFinalMix hc_final_mix = nullptr;
 };
 inline const RegionBindings& default_regions() {
     static const RegionBindings value;

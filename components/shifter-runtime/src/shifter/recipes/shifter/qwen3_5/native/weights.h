@@ -75,6 +75,10 @@ struct TextWeights {
     WeightId token_embedding, output_head, final_norm;
     WeightUseId output_head_use;
     std::vector<BlockWeights> layers;
+    // The top-level mixer, present on hyper-connected checkpoints and absent otherwise.
+    // It has no block_inject because no block follows it, which is why it binds to
+    // HcFinalMixWeights rather than the ordinary pair.
+    std::optional<HyperConnectionWeights> hyper_connection_mixer;
 };
 
 struct MtpWeights {
