@@ -22,4 +22,15 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/quantization/qwen4_expert
   models/Qwen4-35B-A3B-FP8 "$(mktemp -d)/expert.shiftr"
 ```
 
-本次 CPU 运行约 60 秒，同时生成两档精度。这个时间来自一个专家的一次单进程运行。全量转换仍需单独测吞吐、峰值临时空间与恢复行为。产物是六个权重对象的验证 artifact，使用空模型绑定。EP2 bank 装填、真实 SM75 GEMM、全量模型转换以及 logits、PPL 与 KL 都待验证。
+本次 CPU 运行约 60 秒，同时生成两档精度。全量转换仍需单独测吞吐、峰值临时空间与恢复行为。产物是六个权重对象的验证 artifact，使用空模型绑定。
+
+## SM75 单专家数值对拍
+
+`test_qwen4_expert_artifact_cuda.py` 通过 `SHIFTER_QWEN4_EXPERT_ARTIFACT` 读取上述产物。三个投影使用原生 GPU `linear`，中间的 SwiGLU 在 CPU 上计算。参考侧用相同落盘权重做 FP32 矩阵乘，再按相同位置舍入为 BF16。以下是整条测试链的相对 L2，不包含相对于原始 FP8 权重的量化误差：
+
+| Token 数 | W8 A16Only | W8 AllowA8 | W4 A16Only | W4 AllowA8 |
+|---:|---:|---:|---:|---:|
+| 1 | 0 | 0 | 1.89e-7 | 1.89e-7 |
+| 33 | 0.100% | 1.698% | 0.477% | 1.667% |
+
+33 token 时两种 policy 的输出不同；1 token 时一致，不能据此声称走了 INT8 激活。四项通过，`safe_run.sh` 报告新增 Xid 为 0。未验证 EP2 bank 装填、生产 grouped MoE、跨卡规约、全量转换或模型 logits/PPL/KL。
