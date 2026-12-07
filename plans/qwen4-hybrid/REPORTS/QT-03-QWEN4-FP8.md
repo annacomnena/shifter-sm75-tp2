@@ -34,3 +34,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/quantization/qwen4_expert
 | 33 | 0.100% | 1.698% | 0.477% | 1.667% |
 
 33 token 时两种 policy 的输出不同；1 token 时一致，不能据此声称走了 INT8 激活。四项通过，`safe_run.sh` 报告新增 Xid 为 0。未验证 EP2 bank 装填、生产 grouped MoE、跨卡规约、全量转换或模型 logits/PPL/KL。
+
+## W8 专家 Bank 布局
+
+`tools/quantization/qwen4_expert_bank.py` 将同一层的专家 0、1 的 W8 对象合并。`gate_up` 为 `[2048,2048]`、4,263,936 B，顺序为 gate0、up0、gate1、up1；`down` 为 `[4096,512]`、2,138,112 B，顺序为 down0、down1。实际落盘后按专家切出的六个投影，与独立对象解码结果逐元素一致。这一步仅验证原生布局的 CPU 打包与读回，产物尚未绑定到 EP2 执行器。
