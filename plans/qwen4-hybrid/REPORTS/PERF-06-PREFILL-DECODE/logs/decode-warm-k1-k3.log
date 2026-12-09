@@ -1,0 +1,22 @@
+===[ Qwen4 decode warm k1 k3 ]===
+xid baseline: 203 rows (marker 2026-12-09T14:08:32.533848055)
+gpu before:
+    0, 910 MiB, 22528 MiB, 50, 11 %, P2
+    1, 58 MiB, 22528 MiB, 48, 12 %, P8
+d 1 r 0 85.17
+d 1 r 1 85.02
+d 1 r 2 84.37
+d 1 r 3 84.37
+d 1 r 4 84.6
+median 1 84.59764942219435
+d 3 r 0 79.54
+d 3 r 1 81.31
+d 3 r 2 83.56
+d 3 r 3 83.45
+d 3 r 4 83.71
+median 3 83.44681448758227
+gpu after:
+    0, 912 MiB, 22528 MiB, 54, 7 %, P2
+    1, 58 MiB, 22528 MiB, 56, 1 %, P5
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

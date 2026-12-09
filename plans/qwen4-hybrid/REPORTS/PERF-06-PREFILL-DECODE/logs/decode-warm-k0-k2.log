@@ -1,0 +1,22 @@
+===[ Qwen4 decode warm medians ]===
+xid baseline: 203 rows (marker 2026-12-09T14:06:05.472379790)
+gpu before:
+    0, 910 MiB, 22528 MiB, 49, 10 %, P2
+    1, 58 MiB, 22528 MiB, 47, 7 %, P8
+d 0 r 0 78.79
+d 0 r 1 79.29
+d 0 r 2 79.37
+d 0 r 3 78.74
+d 0 r 4 78.9
+median 0 78.90267585897307
+d 2 r 0 87.26
+d 2 r 1 87.72
+d 2 r 2 88.92
+d 2 r 3 88.12
+d 2 r 4 88.36
+median 2 88.11728442497711
+gpu after:
+    0, 910 MiB, 22528 MiB, 54, 8 %, P2
+    1, 58 MiB, 22528 MiB, 54, 1 %, P5
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

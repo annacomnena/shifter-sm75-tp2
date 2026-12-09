@@ -1,0 +1,53 @@
+===[ Qwen4 serve smoke ]===
+xid baseline: 203 rows (marker 2026-12-09T14:11:36.342033899)
+gpu before:
+    0, 913 MiB, 22528 MiB, 48, 9 %, P2
+    1, 58 MiB, 22528 MiB, 45, 6 %, P8
+1/4  Resolve model  In progress  elapsed 0:00
+1/4  Resolve model  Done (0.5 s)
+2/4  Prepare and load  In progress  elapsed 0:00
+Model qwen4-mtp-real-40l | Recipe shifter/qwen4_moe/cuda | Backend cuda | GGUF native-v3 | GGUF execution profile portable | GGUF context limit 1,048,576
+2/4  Prepare and load  Inspecting model  elapsed 0:00
+GPU 0 NVIDIA GeForce RTX 2080 Ti (sm_75) | CUDA build 75-real
+Tip: use --prepared-cache to reuse weights and speed up future launches.
+2/4  Prepare and load  Loading model weights  elapsed 0:00
+2/4  Prepare and load  Loading model weights  elapsed 0:03
+2/4  Prepare and load  Loading model weights  elapsed 0:05
+2/4  Prepare and load  Loading model weights  elapsed 0:07
+2/4  Prepare and load  Loading model weights  elapsed 0:09
+2/4  Prepare and load  Loading model weights  elapsed 0:11
+2/4  Prepare and load  Loading model weights  elapsed 0:13
+2/4  Prepare and load  Loading model weights  elapsed 0:15
+2/4  Prepare and load  Loading model weights  elapsed 0:17
+2/4  Prepare and load  Loading model weights  elapsed 0:19
+2/4  Prepare and load  Loading model weights  elapsed 0:21
+2/4  Prepare and load  Loading model weights  elapsed 0:23
+2/4  Prepare and load  Loading model weights  elapsed 0:25
+2/4  Prepare and load  Loading model weights  elapsed 0:27
+2/4  Prepare and load  Loading model weights  elapsed 0:29
+2/4  Prepare and load  Loading model weights  elapsed 0:31
+2/4  Prepare and load  Loading model weights  elapsed 0:33
+2/4  Prepare and load  Loading model weights  elapsed 0:35
+2/4  Prepare and load  Initializing GPU runtime  elapsed 0:00
+2/4  Prepare and load  Initializing GPU runtime  elapsed 0:02
+2/4  Prepare and load  Initializing GPU runtime  elapsed 0:04
+2/4  Prepare and load  Initializing GPU runtime  elapsed 0:06
+2/4  Prepare and load  Done (45.8 s)
+3/4  Initialize runtime  In progress  elapsed 0:00
+Serving qwen4 | Context 4,096 | Slots 1 | KV BF16 | MTP2 (LM head; recipe default) | CUDA graphs on | Sampler native
+  Batch budget 512 tokens | Prefill chunks 512 tokens | Prepared weights temporary
+  Generation defaults temperature=1.0 | top_k=0 | top_p=1.0 | min_p=0.0 | repeat_penalty=1.0 | presence_penalty=0.0 | frequency_penalty=0.0 | max_tokens=remaining context | stream=False
+GPU allocations | weights 26.16 GiB | state 0.39 GiB | workspace 0.12 GiB
+3/4  Initialize runtime  Done (0.0 s)
+4/4  Start HTTP server  In progress  elapsed 0:00
+HTTP auth disabled | Log level info
+Total startup 46.4 s | Prepare and load 45.8 s
+4/4  Start HTTP server  Ready on 127.0.0.1:38643 (0.0 s)
+{"status": "ready", "host": "127.0.0.1", "port": 38643, "models": ["qwen4"]}
+gpu after:
+    0, 913 MiB, 22528 MiB, 49, 7 %, P2
+    1, 58 MiB, 22528 MiB, 45, 1 %, P5
+exit code: 124 | xid rows: 203 -> 203 | new: 0
+
+!!! TRIPPED: timeout after 180s during: Qwen4 serve smoke !!!
+Investigate syslog, then clear with: tools/safe_run.sh --clear

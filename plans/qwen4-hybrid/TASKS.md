@@ -46,6 +46,7 @@
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
 | PERF-03 | SM75 小 M BF16 投影分派（MTP 窗口） | PERF-01, MTP-03 | **DONE（窗口 2 从 125.51 ms 降到 12.00 ms；窗口内 `magma_sgemmEx` 119.44 ms → 0；13 形状精确 oracle、QSA/indexer/HC/PLE 88 项、MTP k=2 双配置通过；`k=1` decode 24.22→58.00 tok/s、`k=2` 21.38→49.79；Xid 203→203）。后续 PERF-04 整窗 verify 再提升到 `k=2` 63.33/73.75** | `REPORTS/PERF-03-SMALL-M.md`, `REPORTS/PERF-03-MTP-THROUGHPUT.md` |
 | PERF-04 | MTP 单窗口 `M=k+1` Verify 与部分接受回滚 | PERF-03, MTP-03 | **DONE（整窗 target 与普通 width=k+1 pass 逐元素相等；4L TP1/TP2 2 passed、40L TP2 1 passed；40L k=2 target 约 19.5 ms；24-token k=2 63.33/73.75 tok/s，接近关闭 MTP 的 64.50/78.01；Xid 203→203）** | `REPORTS/PERF-04-MTP-WINDOW-VERIFY.md` |
+| PERF-06 | 当前 40L TP2 prefill/decode 基准 | PERF-04 | **DONE（prefill 452–1887 token 为 1.81–1.91k tok/s；decode 128 token 预热后 off/k1/k2/k3 为 78.9/84.6/88.1/83.4 tok/s；serve 启动约 46.4 s；Xid 203→203）** | `REPORTS/PERF-06-PREFILL-DECODE.md`, `tools/qwen4_serve.py` |
 | QT-04 | 校准、敏感专家混合精度 | Q4-04 | TODO | |
 | SERVE-01 | Continuous batching、长期稳定性 | MEM-02, Q4-04 | **DONE（基础并发与短时稳定性验收；待做 PERF-02 多路 MoE 提速）** | |
 
