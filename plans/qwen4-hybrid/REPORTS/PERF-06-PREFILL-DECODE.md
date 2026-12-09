@@ -34,6 +34,29 @@ GPU 命令均经 `tools/safe_run.sh`；正式跑和 serve smoke 的 Xid 均为
 `prefill tok/s = prompt_tokens / performance.prefill_seconds`，来自 serving
 timings，不含 tokenization 和首 token 等待。
 
+### 一次 prefill 的全路径分解
+
+同一组 prompt 长度，先按该长度预热一次，再跑 3 次取中位数。各列含义：
+
+- `tokenization`：`prepare_request` 的 tokenizer/模板/参数解析耗时；
+- `queue`：请求进入 scheduler 到开始执行；
+- `prefill`：scheduler 记录的模型 prefill 执行时间；
+- `full path`：`tokenization + queue + prefill`（一次 prefill 端到端）；
+- `TTFT`：从 `prepare_request` 开始到第一个 token 可见（比 full path 多采样/发射）；
+- `complete wall`：`complete(max_tokens=1)` 的调用墙钟，不含前面的 tokenization。
+
+| prompt tokens | tokenization | queue | prefill | **full path** | TTFT | complete wall |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 124 | 0.92 ms | 0.39 ms | 119.9 ms | **121.2 ms** | 121.9 ms | 121.2 ms |
+| 452 | 2.78 ms | 0.32 ms | 260.4 ms | **263.5 ms** | 264.3 ms | 261.8 ms |
+| 944 | 5.62 ms | 0.28 ms | 514.3 ms | **520.2 ms** | 520.9 ms | 515.7 ms |
+| 1887 | 10.74 ms | 0.45 ms | 1040.9 ms | **1052.1 ms** | 1054.9 ms | 1044.3 ms |
+
+即当前 40L TP2、context 4096、chunk 512 下，**约 1.9k token 的一次
+prefill 全路径约 1.05 s**；约 1k token 约 0.52 s。tokenization 在 1.9k
+token 时约 10.7 ms（约全路径的 1%），queue 在单请求下不到 1 ms，主要成本
+仍是模型 prefill。原始 3 轮数据在 `logs/prefill-full-path.log`。
+
 ## Decode
 
 固定短 prompt，128 output token，预热一次 64-token 请求后连续跑 5 次取中位数：
@@ -85,6 +108,7 @@ curl -s http://127.0.0.1:8000/v1/models
 ## 证据
 
 - `logs/prefill-decode-medians.log`：prefill 与 k=0/2 decode。
+- `logs/prefill-full-path.log`：tokenization/queue/prefill/TTFT 的 3 轮分解。
 - `logs/decode-warm-k0-k2.log`、`logs/decode-warm-k1-k3.log`：预热后
   k=0/1/2/3 各 5 轮。
 - `logs/serve-smoke.log`：正式 CLI 启动到 HTTP ready 的输出。
