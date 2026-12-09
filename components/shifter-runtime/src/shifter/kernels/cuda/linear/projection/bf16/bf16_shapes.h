@@ -63,4 +63,21 @@ namespace shifter_native::ops::detail {
 
 [[nodiscard]] Bf16Launch select_bf16_n2560_k4608(std::int32_t tokens);
 
+// Qwen4 hyper-connection low-rank projections and the 2048-wide decode
+// projections. The second group returns nullptr above the eight-token decode
+// window so larger batches keep the previous cuBLAS selection.
+[[nodiscard]] Bf16Launch select_bf16_n256_k8192(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n8192_k256(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n4_k8192(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n12288_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n9216_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n8192_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n2048_k4096(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n2048_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n640_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n64_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n257_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n4096_k2048(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n256_k2048(std::int32_t tokens);
+
 } // namespace shifter_native::ops::detail

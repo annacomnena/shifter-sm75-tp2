@@ -114,10 +114,14 @@ struct MtpProjectionParameters {
 };
 
 struct MtpParameters {
-    LinearParameters input_projection;
+    std::optional<LinearParameters> input_projection, e_proj, h_proj;
     Tensor embedding_norm, hidden_norm, input_norm, post_attention_norm, final_norm;
+    std::optional<HyperConnectionParameters> hyper_connection_mixer;
+    std::optional<HyperConnectionParameters> attn_hyper_connection, mlp_hyper_connection;
     MtpProjectionParameters projection;
     Tensor query_norm, key_norm;
+    std::optional<LinearParameters> index_qk_proj;
+    Tensor index_q_norm, index_k_norm;
     LinearParameters output;
     FfnParameters ffn;
     LinearParameters output_head;

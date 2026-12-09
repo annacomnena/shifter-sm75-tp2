@@ -329,6 +329,20 @@ def test_selection_indices_match_the_reference_helper():
 
 
 @needs_torch
+@pytest.mark.parametrize('length', [2056, 2057])
+def test_over_budget_groups_and_decode_tail(length):
+    import torch
+    from transformers.models.qwen4_moe.modeling_qwen4_moe import select_compression_indices
+
+    # Strictly increasing scores remove ties at the 512-group cutoff.
+    scores = torch.arange(length // Q.COMPRESS_RATIO, dtype=torch.float32).view(1, 1, -1)
+    counts = torch.arange(length + 1, dtype=torch.int32).view(1, -1)
+    selected = select_compression_indices(scores, counts, budget=Q.BUDGET, group_size=Q.COMPRESS_RATIO)
+    visible = selected[selected >= 0].sort().values
+    assert torch.equal(visible, torch.arange(8, length))
+
+
+@needs_torch
 def test_compression_groups_tail_holds_the_newest_tokens():
     """`prepare_compression_groups` must return the trailing partial group as the tail.
 

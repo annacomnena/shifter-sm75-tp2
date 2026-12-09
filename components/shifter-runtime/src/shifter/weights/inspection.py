@@ -6,10 +6,60 @@ from .projection_views import projection_views
 
 from .gguf import artifact_schema as _artifact_schema
 from .shifter_gguf import INT_PROFILE, PROFILE, SCHEMA
+from .adapters.native_artifact.framing import MAGIC as _NATIVE_MAGIC
+
+
+def _is_native_artifact(path):
+    try:
+        with Path(path).open('rb') as handle:
+            return handle.read(len(_NATIVE_MAGIC)) == _NATIVE_MAGIC
+    except OSError:
+        return False
+
+
+class _NativeArtifactReader:
+    """Expose a native v3 .shiftr file through the metadata reader interface."""
+
+    def __init__(self, path):
+        from .adapters.native_artifact.reader import Artifact as NativeArtifact
+        from .adapters.native_artifact.schema import TensorObject
+
+        self._path = Path(path)
+        self._artifact = NativeArtifact(self._path)
+        raw_meta = self._artifact.directory.metadata
+        tensors = [obj for obj in self._artifact.objects if isinstance(obj, TensorObject)]
+        features = tuple(
+            raw_meta.get(
+                'required_features',
+                ('protected-a8',) if any(obj.format.startswith('pq_') for obj in tensors) else (),
+            )
+        )
+        self.meta = {
+            'name': raw_meta.get('name', self._path.stem),
+            'artifact_format': raw_meta.get('artifact_format', 'shifter'),
+            'contract': {
+                'format_version': 'native-v3',
+                'execution_profile': raw_meta.get('execution_profile', 'portable'),
+                'required_features': features,
+            },
+            'model_components': dict(self._artifact.directory.components),
+            'weights': [
+                {'name': obj.id, 'codec': obj.format, 'shape': list(obj.shape)}
+                for obj in tensors
+            ],
+        }
+
+    def read(self, object_id):
+        return self._artifact.read_object(object_id)
+
+    def close(self):
+        self._artifact.close()
 
 
 def reader_for(path):
     path = Path(path)
+    if _is_native_artifact(path):
+        return _NativeArtifactReader(path)
     schema = _artifact_schema(path)
     if schema != SCHEMA:
         raise ValueError('unsupported Shifter artifact schema: ' + schema)
@@ -30,12 +80,14 @@ def architecture_identity(config):
     types = {
         'qwen3_5': 'qwen3_5', 'qwen3_5_text': 'qwen3_5',
         'qwen3_5_moe': 'qwen3_5_moe', 'qwen3_5_moe_text': 'qwen3_5_moe',
+        'qwen4_moe': 'qwen4_moe', 'qwen4_moe_text': 'qwen4_moe',
     }
     classes = {
         'Qwen3_5ForCausalLM': 'qwen3_5',
         'Qwen3_5ForConditionalGeneration': 'qwen3_5',
         'Qwen3_5MoeForCausalLM': 'qwen3_5_moe',
         'Qwen3_5MoeForConditionalGeneration': 'qwen3_5_moe',
+        'Qwen4MoeForCausalLM': 'qwen4_moe',
     }
     model_type = config.get('model_type')
     declared = config.get('architectures', [])

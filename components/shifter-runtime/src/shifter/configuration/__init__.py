@@ -76,6 +76,8 @@ class Profile(BaseModel):
     region_bindings: dict[str, str] = Field(default_factory=dict)
     shi_execution: Literal["artifact", "three-product-dynamic"] = "artifact"
     device: int = Field(default=0, ge=0, strict=True)
+    tensor_parallel: int = Field(default=1, ge=1, le=2, strict=True)
+    devices: list[int] = Field(default_factory=list)
     sampling_backend: Literal["auto", "native"] = "auto"
     cuda_graphs: bool = True
     packed_replay_inputs: bool = True

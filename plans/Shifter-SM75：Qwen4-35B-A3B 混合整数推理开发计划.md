@@ -7,6 +7,10 @@
 
 ## 0. 执行摘要与总体决策
 
+**2026-12-08 优先级更新：先完成 Shifter 原生 40 层文本生成。** SM75 上的 Transformers 参考路径已用真实 Qwen4 权重完成 40 层 prefill 和一次带缓存的 decode，续写 `1 + 1 =` 得到 ` 2`。Shifter 原生路径已验证四层 forward，其中第 3 层使用 dense causal attention。下一里程碑是加载完整模型，经原生公共入口逐步复现同一提示词的两个 token，并对照两步 logits。随后验证更多提示词和长上下文 QSA，再以完整模型实测决定精度与性能优化顺序。
+
+GDN 投影、分组量化和偏置校正实验暂缓。Qwen3.6 SQ4 下载完成后可核对实际张量格式和绑定，作为后续量化选型的参考。复跑命令和验收步骤见[任务清单](qwen4-hybrid/TASKS.md)，已有局部测量见[投影实验记录](qwen4-hybrid/REPORTS/Q4-GDN-PROJECTION.md)。
+
 继续维护 Shifter 分支，不迁移至 vLLM。冻结现有 Dense 路径，发展新的 Qwen4 MoE Recipe 和可复用的原生整数计算后端。借鉴 Definitive 的 QSA、PLE、SM75 模型适配思路以及 vllm-turing 的高性能执行方法，但不将其作为运行时依赖。
 
 **主要设计：Routed Experts 低比特存储、INT8 计算；Shared Expert 和其他适合量化的 Linear 采用 W8A8；保留 FP32/FP16 数值敏感控制运算；Attention/GDN TP2，Routed Experts 按完整专家分片（EP2）。** 两张卡共同持有完整的逻辑残差输入，分别计算本地专家贡献，再通过 NVLink 合并。第一版不引入 CPU 专家换入换出、不强制全模型 INT8、不以更换 KV 格式为前置条件。EP2 是首选实现，不是预定性能结论：保留专家内 TP2 的同源对照与未来 Hybrid 扩展。MTP 优先分片并复用合法共享权重；普通 Token Embedding 支持 CPU/GPU 放置；LM Head 常驻 GPU，词表分片；N-gram PLE 表默认 CPU 单份共享，查表及传输与 GPU 计算解耦。

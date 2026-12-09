@@ -222,7 +222,8 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             PagedKVBatchLayerView cache, CudaExecutionView execution) {
     const auto stream        = execution.stream();
-    const bool full_geometry = k.ne[0] == kFullHeadDim && (k.ne[1] == 2 || k.ne[1] == 4);
+    const bool full_geometry =
+        k.ne[0] == kFullHeadDim && (k.ne[1] == 1 || k.ne[1] == 2 || k.ne[1] == 4);
     validate_inputs(k, v, positions, counts, &table_rows, envelope, execution.device(),
                     full_geometry ? kFullHeadDim : kHeadDim, full_geometry ? k.ne[1] : kKVHeads);
     if (full_geometry) {

@@ -12,9 +12,11 @@
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace shifter_native::models::qwen3_5 {
 class StateImageViews;
+class PagedKeyCache;
 }
 
 namespace shifter_native::models::qwen3_5::execution {
@@ -28,6 +30,16 @@ struct TextExecutionView {
     const RegionBindings* regions        = nullptr;
     const ops::TpP2pState* tp            = nullptr;
     const StateImageViews* state_images  = nullptr;
+    const PagedKeyCache* indexer_cache   = nullptr;
+    std::vector<std::vector<std::int32_t>>* qsa_selections = nullptr;
+    // Diagnostic-only BF16 snapshots: [layer][before mixer, after mixer, after post-mixer]
+    // flattened over the residual width and the active columns. Null disables capture.
+    std::vector<std::vector<std::uint16_t>>* layer_trace = nullptr;
+    // Verification records consumed by the accepted-prefix commit: target QSA raw keys
+    // [head_dim + 2*rotary_dim, width, layers] and PLE conv history [channels, width, 1].
+    Tensor qsa_records{};
+    Tensor ple_records{};
+    Tensor conditioning_hidden{};
 };
 
 // Contiguous ids/cache_positions I32 [W,B], RoPE positions I32 [W*B] or [W*B,3],
@@ -99,6 +111,7 @@ private:
                    const Tensor* hc_input = nullptr, Tensor* hc_output = nullptr);
     void gdn(const BlockParameters&, std::uint32_t compact_layer,
              const Tensor* hc_input = nullptr, Tensor* hc_output = nullptr);
+    void resolve_state_offsets(Tensor& src_offsets, Tensor& dst_offsets);
     [[nodiscard]] ops::MoeExecutionHints next_projection_hints(std::uint32_t layer) const;
 
     TextExecutionView view_;

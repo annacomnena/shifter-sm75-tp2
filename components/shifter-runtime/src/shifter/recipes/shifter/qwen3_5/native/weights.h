@@ -86,6 +86,8 @@ struct TextWeights {
 
 struct MtpWeights {
     WeightId input_projection, embedding_norm, hidden_norm, final_norm;
+    WeightId e_proj, h_proj;
+    std::optional<HyperConnectionWeights> hyper_connection_mixer;
     BlockWeights layer;
     WeightId token_embedding, output_head;
     WeightUseId output_head_use;

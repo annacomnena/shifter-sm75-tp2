@@ -205,6 +205,93 @@ MtpPostAttentionRoots mtp_post_attention(Allocator& allocator, const TextConfig&
     };
 }
 
+struct MtpQwen4StemRoots {
+    Tensor embedding;
+    Tensor normalized_embedding;
+    Tensor stream_input;
+    Tensor normalized_hidden;
+    Tensor stream_projection;
+    Tensor embedding_projection;
+    Tensor broadcast_embedding;
+    Tensor residual;
+};
+
+template <class Allocator>
+MtpQwen4StemRoots mtp_qwen4_stem(Allocator& allocator, const TextConfig& config,
+                                std::int32_t tokens, bool allocate_embedding) {
+    if (!config.hyper_connection)
+        throw std::logic_error("Qwen4 MTP stem requires hyper-connection geometry");
+    const auto hidden = dimension(config.hidden_size);
+    const auto wide   = dimension(config.hidden_size * config.hyper_connection->count);
+    MtpQwen4StemRoots out;
+    if (allocate_embedding) out.embedding = matrix(allocator, DType::BF16, hidden, tokens);
+    out.normalized_embedding = matrix(allocator, DType::BF16, hidden, tokens);
+    out.stream_input         = matrix(allocator, DType::BF16, hidden, tokens);
+    out.normalized_hidden    = matrix(allocator, DType::BF16, hidden, tokens);
+    out.stream_projection    = matrix(allocator, DType::BF16, hidden, tokens);
+    out.embedding_projection = matrix(allocator, DType::BF16, hidden, tokens);
+    out.broadcast_embedding  = matrix(allocator, DType::BF16, wide, tokens);
+    out.residual             = matrix(allocator, DType::BF16, wide, tokens);
+    return out;
+}
+
+struct MtpQwen4StageRoots {
+    Tensor mixed;
+    Tensor injection;
+    Tensor block_output;
+};
+
+template <class Allocator>
+MtpQwen4StageRoots mtp_qwen4_stage(Allocator& allocator, const TextConfig& config,
+                                  std::int32_t tokens) {
+    if (!config.hyper_connection)
+        throw std::logic_error("Qwen4 MTP stage requires hyper-connection geometry");
+    return {
+        matrix(allocator, DType::BF16, dimension(config.hidden_size), tokens),
+        matrix(allocator, DType::FP32, dimension(config.hyper_connection->count), tokens),
+        matrix(allocator, DType::BF16, dimension(config.hidden_size), tokens),
+    };
+}
+
+struct MtpQwen4AttentionRoots {
+    Tensor qk_projection;
+    Tensor cos_sin;
+    Tensor query_rotary;
+    Tensor raw_keys;
+    Tensor base_tokens;
+    Tensor selection;
+    Tensor scores;
+    Tensor taken;
+};
+
+template <class Allocator>
+MtpQwen4AttentionRoots mtp_qwen4_attention(Allocator& allocator, const TextConfig& config,
+                                          std::int32_t width, std::int32_t batch,
+                                          std::int32_t envelope_tokens) {
+    if (!config.indexer)
+        throw std::logic_error("Qwen4 MTP attention requires indexer geometry");
+    const auto& idx        = *config.indexer;
+    const auto tokens      = dimension(static_cast<std::uint64_t>(width) * batch);
+    const auto qk_rows     = dimension(idx.projection_width());
+    const auto heads       = dimension(idx.num_heads);
+    const auto head_dim    = dimension(idx.head_dim);
+    const auto rotary_dim  = dimension(config.rope_parameters->rotary_dim);
+    const auto selected    = dimension(idx.visible_width());
+    const auto max_groups  = dimension((static_cast<std::uint64_t>(envelope_tokens) +
+                                        idx.compress_ratio - 1) /
+                                       idx.compress_ratio);
+    return {
+        matrix(allocator, DType::BF16, qk_rows, tokens),
+        allocator.alloc(DType::BF16, {2, rotary_dim, width, batch}),
+        allocator.alloc(DType::BF16, {head_dim, heads, width, batch}),
+        allocator.alloc(DType::BF16, {head_dim, width, batch}),
+        allocator.alloc(DType::I32, {batch}),
+        allocator.alloc(DType::I32, {selected, width, batch}),
+        matrix(allocator, DType::FP32, max_groups, tokens),
+        matrix(allocator, DType::I8, max_groups, tokens),
+    };
+}
+
 struct DFlashContextRoots {
     Tensor projected;
     Tensor normalized;

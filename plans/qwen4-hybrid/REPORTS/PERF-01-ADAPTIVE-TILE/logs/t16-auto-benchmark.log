@@ -1,0 +1,17 @@
+Reconstructed execution summary for the formal T16 adaptive benchmark.
+The JSON file is authoritative. This is not a byte-for-byte transcript.
+The guard lines and timing/sample values below are copied from the actual
+safe_run.sh tool output for the 2026-12-08T03:12:46+08:00 execution.
+===[ PERF01 adaptive T16 formal rounds5 warmups2 ]===
+xid baseline: 203 rows (marker 2026-12-08T03:12:46.050125964)
+gpu before:
+    0, 943 MiB, 22528 MiB, 51, 18 %, P2
+    1, 58 MiB, 22528 MiB, 44, 25 %, P8
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid
+JSON: t16-auto-benchmark.json
+Selected columns: 32
+Fixed GPU samples (ms): 1.490944, 1.476608, 1.481312, 1.482560, 1.478336
+Adaptive GPU samples (ms): 1.506784, 1.503616, 1.505568, 1.504928, 1.501184
+Relative L2: 0
+Checksums equal: true

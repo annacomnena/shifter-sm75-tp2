@@ -1,9 +1,12 @@
 target_sources(shifter_native_ops PRIVATE
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/indexer/indexer_tail.cu"
+  "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/indexer/qsa_indexer.cu"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/relative/relative_attention.cu"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/plain/softmax_attention.cpp"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/causal_cache/causal_softmax_attention.cpp"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/causal_cache/bf16/plan.cpp"
+  "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/sparse/sparse_softmax_attention.cpp"
+  "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/sparse/bf16_sparse.cu"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/causal_cache/int8/plan.cpp"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/packed/packed_softmax_attention.cpp"
   "${SHIFTER_SOURCE_ROOT}/src/shifter/kernels/cuda/softmax_attention/dense/context/context_softmax_attention.cpp"

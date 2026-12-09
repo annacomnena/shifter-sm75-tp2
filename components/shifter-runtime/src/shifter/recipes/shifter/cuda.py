@@ -95,7 +95,9 @@ class ShifterCudaRecipe:
             logger.warning("Unknown KV cache setting %r; using supported recipe settings", key)
         kv_dtype=kv.get('dtype','auto')
         if kv_dtype == 'auto':
-            kv_dtype = 'bf16' if kv.get('rotation') == 'none' else 'int8-protected'
+            kv_dtype = 'bf16' if (kv.get('rotation') == 'none' or self.architecture == 'qwen4_moe') else 'int8-protected'
+        if self.architecture == 'qwen4_moe' and kv_dtype not in ('bf16', 'bfloat16'):
+            raise ValueError('qwen4_moe native sparse attention requires bf16 KV cache')
         if kv_dtype in ('int8', 'int8-protected'):
             if kv.get('rotation','qkv') not in ('qkv','hadamard') or kv.get('group_size') not in (None,'auto','none') or kv.get('scale',1.0)!=1.0:
                 raise ValueError('INT8 KV requires full-head Hadamard Q/K/V and one scale per vector; sub-head groups are unsupported')
@@ -109,8 +111,8 @@ class ShifterCudaRecipe:
         if p.get('linear_backend','native')!='native':raise ValueError('this recipe uses its declared native projection implementations')
         if p.get('vision',{}):raise ValueError('this recipe currently exposes text execution only')
         context_size=p.get('context_size','auto');context_size=8192 if context_size=='auto' else context_size
-        s=p.get('scheduling',{});batch=s.get('prefill_chunk_size',s.get('max_batch_tokens',2048))
-        if batch=='auto':batch=2048
+        s=p.get('scheduling',{});batch=s.get('prefill_chunk_size',s.get('max_batch_tokens',512 if self.architecture=='qwen4_moe' else 2048))
+        if batch=='auto':batch=512 if self.architecture=='qwen4_moe' else 2048
         if type(batch) is not int or batch<=0 or batch%128:raise ValueError('prefill chunk must be a positive multiple of 128')
         capacity=s.get('max_sequences',1)
         if type(capacity) is not int or not 1<=capacity<=8:raise ValueError('sequence capacity must be in [1,8]')
@@ -169,7 +171,8 @@ class ShifterCudaRecipe:
     def _prepare(self, plan, cache, *, persistent):
         startup_progress('Inspecting model')
         from shifter.installation.native_components import activate_cuda_backend, active_cuda_availability
-        activate_cuda_backend([plan.configuration['device']])
+        target_devices = list(dict.fromkeys([plan.configuration['device'], *plan.configuration.get('devices', ())]))
+        activate_cuda_backend(target_devices)
         available=active_cuda_availability(plan.configuration['device'])
         if available['status'] in ('incompatible','unavailable'):
             raise RuntimeError(available['reason'])
@@ -190,12 +193,19 @@ class ShifterCudaRecipe:
         p=Path(plan.configuration['artifact']);r=reader_for(p)
         try:
             m=r.meta;records={v['name']:v for v in m['weights']}
-            data={role:r.read(records[name]['core']) for role,name in m['model_components']['text']['resources'].items()}
+            data={role:r.read(records[name]['core'] if name in records else name)
+                  for role,name in m['model_components']['text']['resources'].items()}
             schema=m['contract']['format_version']
             three_clips = getattr(r, "three_product_clipping", [])
             if plan.configuration["shi_execution"] != "artifact":
                 three_clips = []
         finally:r.close()
+        from shifter.recipes.shifter.qwen3_5.cuda_program import prepare_program
+        if schema == 'native-v3':
+            program = prepare_program(
+                plan, p, three_product_clipping=three_clips,
+                load_label='Loading model weights')
+            return self._finish_preparation(plan, data, program)
         from shifter.weights.adapters.ggml_qwen35 import VERSION as ggml_version
         from shifter.weights.adapters.ggml_mapped import SQ_VERSION as mapped_version
         from shifter.weights.adapters.ggml_shi4 import VERSION as mapped_shi4
@@ -225,7 +235,6 @@ class ShifterCudaRecipe:
             prepare_options['defer_sq'] = hasattr(_cuda, 'DirectSqUnavailable')
             prepare_options['reader_factory'] = type(r)
         from shifter.weights.adapters.native_artifact.cache import prepared_artifact
-        from shifter.recipes.shifter.qwen3_5.cuda_program import prepare_program
         def load(weights, pending=None, write_sq=None, *, cached=False):
             proposal = nullcontext()
             if plan.configuration.get('mtp_proposal_format'):

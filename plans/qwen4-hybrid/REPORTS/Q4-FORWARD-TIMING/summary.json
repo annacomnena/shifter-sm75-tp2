@@ -1,0 +1,58 @@
+{
+  "scope": "four-layer prefill with one sampled output-head token",
+  "reference": "NVIDIA GeForce RTX 2080 Ti sm_75",
+  "rows": [
+    {
+      "tokens": 128,
+      "wall_median_ms": 36.433,
+      "cuda_event_median_ms": 34.665,
+      "wall_tokens_per_second": 3513.33,
+      "cuda_event_tokens_per_second": 3692.51,
+      "finite_logits": 248077,
+      "logit_spread": 5.078125,
+      "state_bytes": 6852608,
+      "workspace_bytes": 19660800,
+      "persistent_bytes": 2053120,
+      "prepare_seconds": 7.784
+    },
+    {
+      "tokens": 512,
+      "wall_median_ms": 64.383,
+      "cuda_event_median_ms": 61.663,
+      "wall_tokens_per_second": 7952.39,
+      "cuda_event_tokens_per_second": 8303.15,
+      "finite_logits": 248077,
+      "logit_spread": 4.9375,
+      "state_bytes": 7639040,
+      "workspace_bytes": 59755520,
+      "persistent_bytes": 3633664,
+      "prepare_seconds": 7.533
+    },
+    {
+      "tokens": 1024,
+      "wall_median_ms": 90.165,
+      "cuda_event_median_ms": 83.806,
+      "wall_tokens_per_second": 11356.99,
+      "cuda_event_tokens_per_second": 12218.74,
+      "finite_logits": 248077,
+      "logit_spread": 4.765625,
+      "state_bytes": 8687616,
+      "workspace_bytes": 113214464,
+      "persistent_bytes": 5741056,
+      "prepare_seconds": 7.657
+    },
+    {
+      "tokens": 2048,
+      "wall_median_ms": 155.442,
+      "cuda_event_median_ms": 149.315,
+      "wall_tokens_per_second": 13175.31,
+      "cuda_event_tokens_per_second": 13715.95,
+      "finite_logits": 248077,
+      "logit_spread": 4.890625,
+      "state_bytes": 10784768,
+      "workspace_bytes": 220133376,
+      "persistent_bytes": 9955840,
+      "prepare_seconds": 7.551
+    }
+  ]
+}

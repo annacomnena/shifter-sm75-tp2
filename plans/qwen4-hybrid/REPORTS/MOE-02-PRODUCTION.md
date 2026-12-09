@@ -9,6 +9,12 @@ synthetic affine bank 尚未完成，因此本报告把 MOE-02 记为 PARTIAL，
 依赖：MOE-01、QT-02、QT-03。工作区已有 HC、PLE、QSA、converter 等未提交
 改动均保留。本任务只审计并修改 MoE、EP2 探针及其公开契约。
 
+上游审计基线：
+[`639bb69332431df6ae17f9398bf1805d311cc0bf`](https://github.com/yufenghuang/shifter/tree/639bb69332431df6ae17f9398bf1805d311cc0bf)。
+这是固定审计修订，不是“最新上游”。初始任务基线为工作区 `9e83270`，
+本报告的 production 改动位于当前工作树。上游与历史边界见
+`MOE-02-UPSTREAM.md`。
+
 ## 1. 结论与证据边界
 
 本轮解决的是生产完整入口不可达、shared-only W8 路径缺 scratch、channel
@@ -25,8 +31,8 @@ shared coefficient 均回读后参与参考。真实数据路径执行完毕。
 数值参考由同一库的三条独立算子组合而成，即 standalone routed
 `routed_swiglu` 加 standalone shared 路径，再按回读的实际系数相加。它验证
 完整入口对 routed、shared、router 和 EP2 汇总的调用语义。独立 CPU 解码
-W8 bank 后计算的 T1 端到端 oracle 已接入；A16 与 expert 0 达到 FP32
-噪声级，A8 expert 1 仍有关键不一致，见第 4 节。
+W8 bank 后计算的 T1 端到端 oracle 已接入；A16/A8 的 routed、complete
+与双卡 sum 共六个 suffix 都达到 FP32 噪声级，见第 4 节。
 
 ## 2. 生产构建
 
@@ -141,45 +147,46 @@ T1 实际 CPU oracle 结果为：
 |---|---:|---:|---:|---:|
 | A16 routed `.0` | `1.09505e-7` | `8.94070e-8` | `1.47420e-8` | 1312/2048 |
 | A16 routed `.1` | `9.02982e-8` | `4.47035e-8` | `6.51189e-9` | 1250/2048 |
+| A16 complete `.0` | `1.06785e-7` | `5.96046e-8` | `1.19798e-8` | 1328/2048 |
 | A16 complete `.1` | `9.02982e-8` | `2.23517e-8` | `3.25594e-9` | 1250/2048 |
+| A16 P2P sum 两方向 | `1.09509e-7` | `5.96046e-8` | `1.29022e-8` | 1384/2048 |
 | A8 routed `.0` | `1.06792e-7` | `1.19209e-7` | `1.43914e-8` | 1362/2048 |
-| A8 routed `.1` | `7.7747379e-3` | `2.13531e-3` | `5.61651e-4` | 2048/2048 |
-| A8 complete `.1` | `7.7747379e-3` | `1.06765e-3` | `2.80826e-4` | 2048/2048 |
-| A8 P2P sum | `2.3809622e-3` | `1.06765e-3` | `2.80826e-4` | 2048/2048 |
+| A8 routed `.1` | `1.07242e-7` | `5.96046e-8` | `7.74720e-9` | 1448/2048 |
+| A8 complete `.0` | `1.04066e-7` | `5.96046e-8` | `1.16867e-8` | 1382/2048 |
+| A8 complete `.1` | `1.07242e-7` | `2.98023e-8` | `3.87360e-9` | 1448/2048 |
+| A8 P2P sum 两方向 | `1.09968e-7` | `5.96046e-8` | `1.29703e-8` | 1403/2048 |
 
-`.1` 表值包含 probe 写出的 routed coefficient `0.25`；比较独立专家
-输出时已确认 `float(gpu / 0.25) * 0.25 == gpu`。因此不一致位于
-expert 1 的 W8A8 expert 计算，不是输出系数舍入。
+先前 A8 expert 1 的 `7.7747379e-3` 是 oracle 分派错误，不是已确认的
+kernel 缺陷。W8 `Plan` 默认 `TokenPlan.channel == false`，因此
+`allocate_token()` 不分配 `channel_token_inputs`，`launch_channel()` 的
+`cache` 为 false，A8 gate/up/down 实际调用 non-cached
+`channel_a8_dot`。旧 oracle 却把一个 cached 256-thread activation 复用于
+gate、up 和 down，因而和实际 warp-level quantize-and-dot 契约不同。
 
-CPU 定位结果：
+修正后的 oracle 新增 `standalone_activation()` 与 `standalone_dot()`，
+按 `channel_a8_dot` 的 lane-layout、dp4a、warp reduction 和 sparse
+correction 计算。非 `signs` 分支的 RMS threshold 只计算一次，没有
+cached 路径的 32-outlier cap，也不会倍增 threshold。energy 使用 FP32
+除法计算 `energy/K`，scale 使用 FP32 除法计算 `peak/127.f`。
+`channel_gu` 在同一个 row 上分别对 gate 与 up 调用两次
+`channel_a8_dot`。该 bank 的 input smoothing scales 为 all-one，因此两次
+调用使用同一 row scale domain，且各自执行量化与点积。down 则在其独立
+`channel_dn` 调用中重新量化 SwiGLU activation。完整细节和 fixed upstream
+边界见 `MOE-02-UPSTREAM.md`。
 
-- 真实 expert 1 gate/up smoothing-scale domains 为 panel 8–11。四个
-  非 1.0 列为 `[281, 314, 1260, 1345]`，scale word 为 BF16
-  `16255` (`0.99609375`)；CPU 当前使用这组正确 domain。
-- 改用 expert 0 的 panel 0–3 只会把 column 314 的 int8 code 从
-  `-63` 变为 `-64`。整条 expert 1 A8 CPU 输出相对变化仅
-  `3.00448e-5`，不能解释当前 `7.7747379e-3`。
-- down 矩阵的全部 input smoothing scales 都为 BF16 `16256`
-  (`1.0`)，所以 down panel 或 domain 错选不会改变当前数值。
-- gate/up cache assignment 为 routed `token*10+path`、shared
-  gate/up `token*10+{8,9}`；down cache assignment 为 routed
-  `token*9+path`、shared `token*9+8`。每个 gate/up slot 为 2312
-  bytes，每个 down slot 为 776 bytes，与
-  `channel_quant_storage()` 及 `token_activation` path 排布一致。
-- `channel_cached_dot_bits` 的 32-lane W8 循环从 `lane*8` 开始并按
-  `32*8` 前进，对 K=512 覆盖 0–255 与 256–511；没有遗漏或重复列。
-- CPU 已复现 gate/up/down 的 separated int32 lane accumulators、warp
-  reduction，以及专家 1 down 的 3 个 protected outliers
-  `[258,356,375]`。删除这些 sparse corrections 会令误差恶化到
-  `0.604`，说明 GPU 输出确实使用了 sparse correction。
-- expert 1 的误差不是常数倍数：最佳全局缩放仍保留
-  `7.629e-3` 相对 L2。误差分布在全部 16 个 down panels，
-  没有单个 outlier-weight column 的明显投影。
+新增 synthetic 回归用同一输入分别计算 cached
+`channel_quantize_values` 和 standalone `channel_a8_dot`。两者保护相同的
+outlier columns，但 reduction order 产生不同 scale 和 code。该测试保留
+4-bit cached 与 W8 non-cached 两条 contract 的差异，防止 oracle 再次混用。
+另一个 K=2048 synthetic case 在固定 threshold 下产生 40 个相同 outlier，
+regular codes 全部为零。它直接覆盖旧 standalone 实现错误复刻 cached
+cap 32 会丢失 8 个 outlier 的边界。另一个 case 用非全零 regular peak
+固定 `peak/127.f` 的 FP32 除法结果，并同时核对 RMS threshold。
 
-因此当前不能把 A8 rank-1 差异归因于 CPU smoothing-scale domain、缓存
-槽基址或常规 W8 点积漏列。尚未确定的具体边界在 GPU cached down
-activation/算术与 CPU 精确复现之间的差异。当前结论必须保持
-**PARTIAL**。
+`.1` 文件 SHA-256
+`6280f4882121e01373f0ea9547a0c17737b640a17ae12e6c172de4d8c4dcc3fe`
+在 non-P2P、complete 和 P2P 运行中相同。`.complete.1` 与
+`.complete.sum.0` 输出文件的 SHA-256 也相同，设备端两个加法方向均通过。
 
 CPU oracle 运行入口：
 
@@ -202,11 +209,11 @@ SHA-256 `ef6dcbc2ebeef6307a77d5e9445eb86f643bc2e1e40e3f35586eb276bf7f4599`。
 和 protected int8 quantization 的 synthetic 检查；设置
 `QWEN4_MOE_BANK` 与 `QWEN4_MOE_OUTPUT_ROOT` 后再读取真实 T1
 输出。缺少变量或 fixture 时 real-case 检查会 skip。A8 expert 1
-使用 `pytest.mark.xfail(strict=True)`，因此当前缺陷可见，且不会被
-当成普通 A8 量化容差或普通通过。
+不再使用 `xfail`。T1 A16/A8 的六个 suffix 均要求相对 L2 小于
+`1e-6`，同时保留 A16 的 `1e-5` 端到端检查和 A8 synthetic separation。
 
-无 fixture 时结果为 `4 passed, 3 skipped`。使用当前真实 bank
-和 T1 输出时结果为 `6 passed, 1 xfailed`。
+无 fixture 时结果为 `7 passed, 3 skipped`。使用当前真实 bank
+和 T1 输出时结果为 `10 passed`（`2.11s`）。
 
 ## 5. Sanitizer
 
@@ -292,13 +299,15 @@ P2P 先后发现 `2.98023e-08` 和 `4.47035e-08` 的主机双精度重算差。�
 
 | 项 | 当前边界 |
 |---|---|
-| 完整 MoE 独立 CPU oracle | T1 已接入。A16 通过 FP32 噪声检查；A8 expert 1 仍不一致，根因未确定。 |
+| 完整 MoE 独立 CPU oracle | T1 已接入。A16/A8 六个 suffix 均通过 FP32 噪声检查。 |
+| standalone outlier 边界 | K=2048、40 个 outlier 通过固定 threshold 保留，regular codes 全零。 |
+| standalone FP32 算术 | `energy/K`、`sqrtf`、乘法和 `peak/127.f` 按源码顺序单次舍入。 |
 | full-entry `ExpertSubsetKind::None` | 待单独测试。shared standalone 参考调用了 `routed_swiglu(None)`。 |
 | absent routed expert 输出显式为零 | 待做隔离断言。实际 router 选择 0..7，仅 0/1 resident，mask 路径已执行，sanitizer 与 Xid 无异常。 |
 | FP32 输出契约 | `Write` 接受、`AddResidual` 拒绝，以及字节数等于 `H*T*sizeof(float)` 待专门测试。 |
 | synthetic affine bank | 256 expert、rank-3 affine 的 W8 bank 待验证。 |
 | P2P sanitizer | 本轮 sanitizer 使用 `--no-p2p`，NVLink 传输路径待覆盖。 |
-| 正式 repo tests | 已新增 `test_qwen4_moe_oracle_cpu.py`；无 fixture 为 4 passed/3 skipped，真实 T1 为 6 passed/1 xfailed。 |
+| 正式 repo tests | 已新增 `test_qwen4_moe_oracle_cpu.py`；无 fixture 为 7 passed/3 skipped，真实 T1 为 10 passed。 |
 | 全模型与生产 `TextRun` | 待接入与验证真实模型 logits、PPL 或端到端调用。 |
 
 ## 9. 运行边界
@@ -327,9 +336,12 @@ no trip set
 - A8 在两卡完整输出和汇总输出上都与 A16 全量不同，未观察到静默
   A16 fallback。
 - T1/T33 的本地完整入口在 memcheck、racecheck、synccheck 下为零错误。
+- 修正独立 oracle 后，T1 A16/A8 routed、complete、P2P sum 的 CPU
+  相对 L2 最坏值为 `1.09968e-7`。
 - 所有最终运行与 sanitizer 均零新增 Xid，未触发熔断。
 
 因此，**production full entry 的关键运行路径已经成立**。独立 oracle、
-边界契约、affine bank、P2P sanitizer 和生产 `TextRun` 接线仍待补齐。
+边界契约、affine bank、P2P sanitizer 和生产 `TextRun` 接线仍待补齐
+（CPU oracle 的当前 fixture 部分已补齐）。
 MOE-02 当前应记录为 **PARTIAL**；待上述未验证项完成后，才能重新评估
 是否将整体任务提升为 PASS。

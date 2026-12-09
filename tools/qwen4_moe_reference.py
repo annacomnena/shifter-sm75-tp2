@@ -417,6 +417,105 @@ def protected_dot(
     return _mul32(_add32(main, sparse), output_scale)
 
 
+def standalone_activation(
+    raw_a16: np.ndarray,
+    input_scale_words: np.ndarray,
+    *,
+    kernel_columns: int,
+) -> ProtectedActivation:
+    """Reproduce the non-cached protected A8 quantization in channel_a8_dot."""
+    raw = np.asarray(raw_a16, dtype=np.float32)
+    if raw.ndim != 1 or raw.size != kernel_columns:
+        raise ValueError("one complete channel_a8_dot input vector is required")
+    values = _mul32(raw, np.asarray(input_scale_words, dtype=np.float32))
+    if kernel_columns % 32:
+        raise ValueError("channel_a8_dot requires a warp-aligned extent")
+
+    lane_values = values.reshape(-1, 32)
+    lane_energy = np.zeros(32, dtype=np.float32)
+    for item in lane_values:
+        lane_energy = _fma32(item, item, lane_energy)
+    energy = _warp_sum(lane_energy)
+    variance = np.asarray(np.float32(energy) / np.float32(kernel_columns),
+                          dtype=np.float32)
+    square_root = np.asarray(np.sqrt(variance.astype(np.float64)),
+                             dtype=np.float32)
+    threshold = _mul32(_F32(6.0), square_root)
+
+    # The non-signs channel_a8_dot path has a fixed RMS threshold and no
+    # protected-outlier cap. Its threshold admits RMS*6 outliers, which can
+    # exceed 32 for K=2048. The cached K=512 path has the separate cap.
+    outlier_mask = np.abs(values) > threshold
+    peak_by_lane = np.zeros(32, dtype=np.float32)
+    for lane in range(32):
+        peak_by_lane[lane] = np.max(
+            np.where(outlier_mask[lane::32], _ZERO, np.abs(values[lane::32]))
+        )
+    maximum = _warp_max(peak_by_lane)
+    scale = np.maximum(
+        np.asarray(np.float32(maximum) / np.float32(127.0),
+                   dtype=np.float32),
+        np.float32(1e-30),
+    )
+
+    inverse = np.asarray(np.float32(1.0) / scale, dtype=np.float32)
+    rounded = np.rint(_mul32(values, inverse))
+    codes = np.where(
+        outlier_mask,
+        np.int32(0),
+        np.clip(rounded, -127, 127).astype(np.int32),
+    )
+    outlier_columns = np.flatnonzero(outlier_mask)
+    return ProtectedActivation(
+        values.astype(np.float32),
+        codes.astype(np.int32),
+        scale,
+        values[outlier_columns].astype(np.float32),
+        outlier_columns.astype(np.int32),
+        threshold,
+    )
+
+
+def standalone_dot(
+    matrix: ChannelMatrix,
+    panel: ChannelPanel,
+    raw_a16: np.ndarray,
+) -> np.ndarray:
+    """Reproduce one complete panel of the non-cached channel_a8_dot path."""
+    columns = raw_a16.size
+    activation = standalone_activation(
+        raw_a16,
+        panel.input_scales,
+        kernel_columns=columns,
+    )
+    rows = panel.codes.shape[0]
+    lane_accum = np.zeros((32, rows), dtype=np.int32)
+    lane_sparse = np.zeros((32, rows), dtype=np.float32)
+    outlier_mask = np.abs(activation.values) > activation.threshold
+
+    # Each lane processes four adjacent columns per 128-column group and
+    # combines them through channel_a8_dot's native dp4a accumulation.
+    for lane in range(32):
+        for column in range(lane * 4, columns, 128):
+            for offset in range(4):
+                at = column + offset
+                weight = panel.codes[:, at].astype(np.int32)
+                lane_accum[lane] += weight * activation.codes[at]
+                if outlier_mask[at]:
+                    lane_sparse[lane] = _fma32(
+                        weight.astype(np.float32),
+                        activation.values[at],
+                        lane_sparse[lane],
+                    )
+    for distance in (16, 8, 4, 2, 1):
+        lane_accum[:distance] += lane_accum[distance:2 * distance]
+        lane_sparse[:distance] += lane_sparse[distance:2 * distance]
+    accum = lane_accum[0]
+    sparse = lane_sparse[0]
+    main = _mul32(accum.astype(np.float32), activation.scale)
+    return _mul32(_add32(main, sparse), panel.output_scales)
+
+
 def expert_a16(
     bank: ExpertBank,
     expert: int,
@@ -448,46 +547,31 @@ def expert_a8(
     expert: int,
     input_a16: np.ndarray,
 ) -> np.ndarray:
-    """One W8A8 expert through the production cached token-quantize path."""
+    """One W8A8 expert through standalone routed_swiglu without a shared term."""
     output = np.empty((input_a16.shape[0], HIDDEN), dtype=np.float32)
-    gate_row = expert * 2 * INTERMEDIATE
-    up_row = gate_row + INTERMEDIATE
+    row = expert * 2 * INTERMEDIATE
     down_row = expert * HIDDEN
     for token in range(input_a16.shape[0]):
-        protected_gu = protected_activation_block(
-            input_a16[token],
-            bank.gate_up.scales[gate_row // 128, 128:],
-            kernel_columns=HIDDEN,
-        )
-        gate = np.concatenate([
-            protected_dot(
-                bank.gate_up, bank.gate_up.panel(gate_row + panel * 128),
-                protected_gu,
+        # Standalone channel_gu evaluates gate and up at the same row index.
+        # The current audit bank gives their four panels identical all-one
+        # input scales, so their nonlinear combination shares one domain.
+        fused = np.concatenate([
+            standalone_dot(
+                bank.gate_up,
+                bank.gate_up.panel(row + panel * 128),
+                input_a16[token],
             )
-            for panel in range(INTERMEDIATE // 128)
+            for panel in range(2 * INTERMEDIATE // 128)
         ])
-        up = np.concatenate([
-            protected_dot(
-                bank.gate_up, bank.gate_up.panel(up_row + panel * 128),
-                protected_gu,
-            )
-            for panel in range(INTERMEDIATE // 128)
-        ])
+        gate, up = np.split(fused, 2)
         activation = _mul32(silu_f32(gate), up)
         pieces = []
-        # Row zero selects the routed expert's single input-scale domain. The
-        # token quantizer caches one activation for the gate/up assignment,
-        # and channel_dn row zero reuses the same domain.
-        protected_down = protected_activation_block(
-            activation,
-            bank.down.scales[down_row // 128, 128:],
-            kernel_columns=activation.size,
-        )
         for panel in range(HIDDEN // 128):
             pieces.append(
-                protected_dot(
-                    bank.down, bank.down.panel(down_row + panel * 128),
-                    protected_down,
+                standalone_dot(
+                    bank.down,
+                    bank.down.panel(down_row + panel * 128),
+                    activation,
                 )
             )
         output[token] = np.concatenate(pieces)
@@ -548,6 +632,7 @@ def complete_rank(
     owned: set[int] | None = None,
     control: np.ndarray | None = None,
     shared_expert: int = 0,
+    shared_bank: ExpertBank | None = None,
     expert_cache: dict[int, np.ndarray] | None = None,
 ) -> RankResult:
     """Compute one EP2 rank's complete output for the probe fixture.
@@ -564,12 +649,19 @@ def complete_rank(
     router = topk_router(control, input_a16)
     expert = expert_a8 if a8 else expert_a16
     cache = {} if expert_cache is None else expert_cache
-    required = set(owned) | {shared_expert}
+    required = set(owned)
     for expert_id in required:
         if expert_id >= 2:
             raise ValueError("the audited W8 bank contains only experts 0 and 1")
         if expert_id not in cache:
             cache[expert_id] = expert(bank, expert_id, input_a16)
+    shared_cache_key = ("shared", shared_expert)
+    if shared_cache_key not in cache:
+        cache[shared_cache_key] = expert(
+            bank if shared_bank is None else shared_bank,
+            shared_expert,
+            input_a16,
+        )
 
     routed = np.zeros((tokens, HIDDEN), dtype=np.float32)
     for token in range(tokens):
@@ -584,7 +676,7 @@ def complete_rank(
                 ),
             )
 
-    shared_activation = cache[shared_expert]
+    shared_activation = cache[shared_cache_key]
     if ordinal != 0:
         shared_activation = np.zeros_like(shared_activation)
     shared_term = _mul32(

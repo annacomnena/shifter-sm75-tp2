@@ -1,5 +1,6 @@
 #include "shifter/recipes/shifter/qwen3_5/native/state/decoder_state.h"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -59,7 +60,9 @@ DecoderStateLayout plan_decoder_state(LayoutBuilder& builder, const DecoderState
     layout.text_kv =
         plan_paged_kv_cache(builder, spec.full_attention_layers, spec.capacity, spec.kv_heads,
                             spec.attention_head_dim, spec.kv_storage, spec.kv_table_rows);
-    if (spec.indexer_layers) {
+    const auto plan_indexer =
+        [&](std::uint32_t layers) -> std::optional<PagedKeyCacheLayout> {
+        if (layers == 0) return std::optional<PagedKeyCacheLayout>{};
         if (spec.indexer_compress_ratio == 0 || spec.indexer_head_dim <= 0) {
             throw std::invalid_argument("Indexer KV geometry is invalid");
         }
@@ -70,8 +73,8 @@ DecoderStateLayout plan_decoder_state(LayoutBuilder& builder, const DecoderState
         }
         KVPageGeometry page_geometry;
         page_geometry.page_tokens = kPagedKVPageSize;
-        page_geometry.planes.reserve(spec.indexer_layers);
-        for (std::uint32_t layer = 0; layer < spec.indexer_layers; ++layer) {
+        page_geometry.planes.reserve(layers);
+        for (std::uint32_t layer = 0; layer < layers; ++layer) {
             page_geometry.planes.push_back({DType::BF16, spec.indexer_head_dim, 1, 256});
         }
         PagedKeyCacheLayout key;
@@ -79,11 +82,18 @@ DecoderStateLayout plan_decoder_state(LayoutBuilder& builder, const DecoderState
         key.execution_tables = plan_kv_execution_tables(
             builder, {.logical_page_capacity = page_count(capacity),
                       .table_rows = spec.kv_table_rows});
-        key.layers = spec.indexer_layers;
+        key.layers = layers;
         key.max_context = capacity;
+        key.source_tokens_per_position = spec.indexer_compress_ratio;
         key.kv_heads = 1;
         key.head_dim = spec.indexer_head_dim;
-        layout.indexer_kv = key;
+        return std::optional<PagedKeyCacheLayout>{key};
+    };
+    if (spec.indexer_layers) {
+        layout.indexer_kv = plan_indexer(spec.indexer_layers);
+    }
+    if (spec.mtp_indexer_layers) {
+        layout.mtp_indexer_kv = plan_indexer(spec.mtp_indexer_layers);
     }
     if (spec.enable_mtp) {
         layout.mtp_kv =
@@ -151,6 +161,24 @@ PagedKeyCacheView PagedKeyCache::execution_view(std::int32_t row) const {
     return PagedKeyCacheView(*this, execution_tables_.row(row));
 }
 
+PagedPlaneView PagedKeyCache::batch_layer_view(std::uint32_t layer) const {
+    return layer_view(layer, execution_tables_.matrix());
+}
+
+PagedPlaneView PagedKeyCache::batch_layer_view(PagedKeyCacheRange range,
+                                               std::uint32_t layer) const {
+    if (range.count == 0 || range.begin > static_cast<std::uint32_t>(execution_tables_.row_count()) ||
+        range.count > static_cast<std::uint32_t>(execution_tables_.row_count()) - range.begin) {
+        throw std::out_of_range("Paged key-cache row range is out of range");
+    }
+    if (layer >= layers_) { throw std::out_of_range("Paged key-cache layer is out of range"); }
+    const auto matrix = execution_tables_.matrix();
+    return PagedPlaneView{{arena_, matrix.slice(1, static_cast<std::int32_t>(range.begin),
+                                                 static_cast<std::int32_t>(range.count)),
+                           pages_.geometry.page_tokens},
+                          pages_.planes.at(layer)};
+}
+
 PagedPlaneView PagedKeyCache::layer_view(std::uint32_t layer, Tensor page_offsets) const {
     if (layer >= layers_) { throw std::out_of_range("Paged key-cache layer is out of range"); }
     return PagedPlaneView{{arena_, page_offsets, pages_.geometry.page_tokens},
@@ -195,6 +223,9 @@ PagedKVBatchLayerView PagedKVCache::batch_layer_view(std::uint32_t layer) const 
 DecoderState::DecoderState(MemorySpan arena, MemorySpan backing, const DecoderStateLayout& layout)
     : text_kv(arena, backing, layout.text_kv) {
     if (layout.indexer_kv) { indexer_kv.emplace(arena, backing, *layout.indexer_kv); }
+    if (layout.mtp_indexer_kv) {
+        mtp_indexer_kv.emplace(arena, backing, *layout.mtp_indexer_kv);
+    }
     if (layout.mtp_kv) { mtp_kv.emplace(arena, backing, *layout.mtp_kv); }
 }
 
@@ -208,6 +239,14 @@ PagedKeyCache* DecoderState::indexer_cache() noexcept {
 
 const PagedKeyCache* DecoderState::indexer_cache() const noexcept {
     return indexer_kv ? &*indexer_kv : nullptr;
+}
+
+PagedKeyCache* DecoderState::mtp_indexer_cache() noexcept {
+    return mtp_indexer_kv ? &*mtp_indexer_kv : nullptr;
+}
+
+const PagedKeyCache* DecoderState::mtp_indexer_cache() const noexcept {
+    return mtp_indexer_kv ? &*mtp_indexer_kv : nullptr;
 }
 
 } // namespace shifter_native::models::qwen3_5

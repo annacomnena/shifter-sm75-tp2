@@ -64,7 +64,8 @@ struct MtpProjectionProfile {
 };
 
 struct MtpProfile {
-    ops::LinearProfile input_projection, output, output_head;
+    std::optional<ops::LinearProfile> input_projection, e_proj, h_proj, index_qk_proj;
+    ops::LinearProfile output, output_head;
     MtpProjectionProfile projection;
     FfnProfile ffn;
 };

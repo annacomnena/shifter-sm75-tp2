@@ -34,6 +34,9 @@ struct FoldGeometry {
 using FoldGeometry48x48 = FoldGeometry<48, 16, 48, 10240>;
 using FoldGeometry48x24 = FoldGeometry<48, 8, 24, 5120>;
 using FoldGeometry30x32 = FoldGeometry<30, 16, 32, 8192>;
+using FoldGeometry3x32 = FoldGeometry<3, 16, 32, 8192>;
+using FoldGeometry30x16 = FoldGeometry<30, 8, 16, 4096>;
+using FoldGeometry3x16 = FoldGeometry<3, 8, 16, 4096>;
 using FoldGeometry36x48 = FoldGeometry<36, 16, 48, 10240>;
 using FoldGeometry36x24 = FoldGeometry<36, 8, 24, 5120>;
 

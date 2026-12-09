@@ -1,0 +1,11 @@
+This file preserves the initial final-suite failure before the CPU-measured
+GroupedInfo byte-size expectations were refreshed.
+
+initial command: same 8-case pytest under safe_run.sh
+result: 1 failed, 7 passed in 31.41s
+failure: contract['32']['grouping_bytes'] asserted 300300, actual 300304
+root cause: GroupedInfo gained selected_columns (4 bytes); workspace alignment
+changed CPU-measured grouping bytes from 300300/299276 to 300304/299280.
+GPU: exit code 1, xid rows 203 -> 203, no new Xid.
+corrected expectations: 32 = 300304, 64 = 299280.
+The canonical eight-case-pytest.log is the passing rerun.

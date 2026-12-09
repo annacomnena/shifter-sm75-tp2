@@ -34,21 +34,45 @@ context::ContextDirectorySpec context_spec(const detail::SequencePlanImpl& plan)
     result.state.layouts.push_back({0, {{0, image.image_bytes, image.alignment}}});
     const auto histories = directory_count(std::uint64_t(result.state.logical_capacity) +
                                            3ULL * plan.max_concurrency + 2);
-    const auto add_pool  = [&](std::uint32_t id, const PagedKVCacheLayout& layout) {
+    const auto add_pool = [&](std::uint32_t id, std::size_t record_index,
+                              const auto& layout) {
         context::KVDirectorySpec spec;
         spec.pool_id       = id;
-        spec.logical_pages = directory_count(maximum_records(id + 1));
+        spec.logical_pages = directory_count(maximum_records(record_index));
         spec.histories     = histories;
         spec.page_capacity = layout.execution_tables.spec.logical_page_capacity;
         spec.table_rows    = layout.execution_tables.spec.table_rows;
         spec.parts.push_back({0, {layout.pages.page_bytes, layout.pages.alignment}});
         result.pools.push_back(std::move(spec));
     };
-    add_pool(0, resources.decoder.text_kv);
+    add_pool(kTextKvPool.index, 1, resources.decoder.text_kv);
     if (resources.decoder.mtp_kv)
-        add_pool(1, *resources.decoder.mtp_kv);
+        add_pool(kBackendKvPool.index, 2, *resources.decoder.mtp_kv);
     else if (resources.dflash && resources.dflash->full)
-        add_pool(1, *resources.dflash->full);
+        add_pool(kBackendKvPool.index, 2, *resources.dflash->full);
+    if (resources.decoder.indexer_kv) {
+        const auto& layout = *resources.decoder.indexer_kv;
+        const auto record_index = resources.decoder.mtp_kv || (resources.dflash &&
+                                                               resources.dflash->full)
+                                      ? 3U
+                                      : 2U;
+        context::KVDirectorySpec spec;
+        spec.pool_id       = kIndexerKvPool.index;
+        spec.logical_pages = directory_count(maximum_records(record_index));
+        spec.histories     = histories;
+        spec.page_capacity = layout.execution_tables.spec.logical_page_capacity;
+        spec.table_rows    = layout.execution_tables.spec.table_rows;
+        spec.parts.push_back({0, {layout.pages.page_bytes, layout.pages.alignment}});
+        result.pools.push_back(std::move(spec));
+    }
+    if (resources.decoder.mtp_indexer_kv) {
+        const auto& layout = *resources.decoder.mtp_indexer_kv;
+        const auto record_index = resources.decoder.mtp_kv ||
+                                          (resources.dflash && resources.dflash->full)
+                                      ? 4U
+                                      : 3U;
+        add_pool(kMtpIndexerKvPool.index, record_index, layout);
+    }
     result.metadata_budget_bytes = plan.context_metadata_bytes;
     if (result.metadata_budget_bytes)
         for (auto& pool : result.pools)
@@ -164,11 +188,36 @@ SessionPlan plan_session(const SequencePlan& sequence) {
         out.dflash_local_transfer = TransferWork{image.dflash_local->group.bytes, 1};
     }
     out.context = context_spec(source);
-    out.kv_pools.push_back({kTextKvPool, "text"});
+    out.kv_pools.push_back(
+        {kTextKvPool, "text", runtime::KvPoolPositionUnit::Token, 1});
     if (source.persistent.decoder.mtp_kv)
-        out.kv_pools.push_back({kBackendKvPool, "mtp"});
+        out.kv_pools.push_back(
+            {kBackendKvPool, "mtp", runtime::KvPoolPositionUnit::Token, 1});
     else if (source.persistent.dflash && source.persistent.dflash->full)
-        out.kv_pools.push_back({kBackendKvPool, "draft_full"});
+        out.kv_pools.push_back(
+            {kBackendKvPool, "draft_full", runtime::KvPoolPositionUnit::Token, 1});
+    if (source.persistent.decoder.indexer_kv) {
+        const auto& indexer = *source.persistent.decoder.indexer_kv;
+        const auto source_tokens = static_cast<std::uint64_t>(source.capacity);
+        const auto scale = static_cast<std::uint64_t>(indexer.source_tokens_per_position);
+        if (scale == 0 || (source_tokens / scale + (source_tokens % scale != 0)) !=
+                              indexer.max_context)
+            throw std::logic_error("Qwen3.5 indexer position scale is inconsistent");
+        out.kv_pools.push_back(
+            {kIndexerKvPool, "indexer", runtime::KvPoolPositionUnit::CompressedGroup,
+             static_cast<std::uint32_t>(scale)});
+    }
+    if (source.persistent.decoder.mtp_indexer_kv) {
+        const auto& indexer = *source.persistent.decoder.mtp_indexer_kv;
+        const auto source_tokens = static_cast<std::uint64_t>(source.capacity);
+        const auto scale = static_cast<std::uint64_t>(indexer.source_tokens_per_position);
+        if (scale == 0 || (source_tokens / scale + (source_tokens % scale != 0)) !=
+                              indexer.max_context)
+            throw std::logic_error("Qwen3.5 MTP indexer position scale is inconsistent");
+        out.kv_pools.push_back(
+            {kMtpIndexerKvPool, "mtp_indexer", runtime::KvPoolPositionUnit::CompressedGroup,
+             static_cast<std::uint32_t>(scale)});
+    }
     return out;
 }
 

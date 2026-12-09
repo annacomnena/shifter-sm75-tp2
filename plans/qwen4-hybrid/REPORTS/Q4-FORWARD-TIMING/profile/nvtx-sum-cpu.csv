@@ -1,0 +1,5 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Style,Range
+35.9,324146998,8,40518374.8,254160.5,216400,322329874,113869047.1,PushPop,shifter_native:prefill.post_mixer
+35.8,323288791,8,40411098.9,160122.5,132699,322162220,113844647.4,PushPop,shifter_native:moe.topk_softmax_swiglu_moe
+27.3,246063967,2,123031983.5,123031983.5,209874,245854093,173696693.0,PushPop,shifter_native:prefill.attention
+1.0,9451294,6,1575215.7,229203.5,178076,8318108,3303607.8,PushPop,shifter_native:prefill.gdn

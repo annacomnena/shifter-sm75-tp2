@@ -45,6 +45,7 @@ __global__ void count_assignments(const int* ids, const int* mask, int member, i
 template <class Shape>
 __global__ void scan_assignments(GroupedStorage out, int tiles, GroupedPlan plan) {
     __shared__ int scan[Shape::experts];
+    __shared__ int selected_columns;
     const int e = threadIdx.x;
     int count   = 0;
     for (int tile = 0; tile < tiles; ++tile) {
@@ -63,6 +64,25 @@ __global__ void scan_assignments(GroupedStorage out, int tiles, GroupedPlan plan
     const int assignments = scan[Shape::experts - 1];
     out.offsets[e]        = begin;
     if (e == Shape::experts - 1) { out.offsets[Shape::experts] = assignments; }
+    if (e == 0) {
+        if (plan.tile_columns == kAdaptiveTileColumns) {
+            std::int64_t jobs32 = 0;
+            std::int64_t jobs64 = 0;
+            for (int expert = 0; expert < Shape::experts; ++expert) {
+                const std::int64_t expert_count =
+                    scan[expert] - (expert ? scan[expert - 1] : 0);
+                jobs32 += (expert_count + 31) / 32;
+                jobs64 += (expert_count + 63) / 64;
+            }
+            const std::int64_t padding32 = 32 * jobs32;
+            const std::int64_t padding64 = 64 * jobs64;
+            selected_columns =
+                2 * padding64 >= 3 * padding32 ? 32 : 64;
+        } else {
+            selected_columns = plan.columns;
+        }
+    }
+    __syncthreads();
     int cursor = begin;
     for (int tile = 0; tile < tiles; ++tile) {
         const int index       = tile * Shape::experts + e;
@@ -70,7 +90,8 @@ __global__ void scan_assignments(GroupedStorage out, int tiles, GroupedPlan plan
         cursor += out.tile_counts[index];
     }
     __syncthreads();
-    const int jobs = (count + plan.columns - 1) / plan.columns;
+    const int jobs =
+        (count + selected_columns - 1) / selected_columns;
     scan[e]        = jobs;
     __syncthreads();
 #pragma unroll
@@ -84,14 +105,19 @@ __global__ void scan_assignments(GroupedStorage out, int tiles, GroupedPlan plan
     const int first  = e ? scan[e - 1] : 0;
     for (int job = 0; job < jobs; ++job) {
         out.job_experts[first + job] = e;
-        out.job_columns[first + job] = job * plan.columns;
+        out.job_columns[first + job] = job * selected_columns;
     }
     if (e == Shape::experts - 1) {
         const int total = scan[e];
-        *out.info       = {total,
-                           int(plan.adaptive &&
-                         total * plan.direct_denominator > plan.direct_numerator * assignments),
-                           int(total * plan.spread_denominator < plan.spread_numerator * active)};
+        const GroupedInfo info = {
+            total,
+            int(plan.adaptive &&
+                total * plan.direct_denominator >
+                    plan.direct_numerator * assignments),
+            int(total * plan.spread_denominator <
+                plan.spread_numerator * active),
+            selected_columns};
+        *out.info = info;
     }
 }
 
@@ -134,6 +160,10 @@ void launch_group_count(const ExpertRoutes& routes, ExpertSubset subset,
 void launch_group_scan(const ExpertRoutes& routes, const GroupedPlan& plan,
                        const GroupedStorage& storage, CudaExecutionView execution) {
     using S = SwiGLUH2048I512E256K8;
+    if (plan.tile_columns == kAdaptiveTileColumns && plan.columns != 32) {
+        throw std::invalid_argument(
+            "adaptive grouped tile must reserve 32 columns");
+    }
     scan_assignments<S>
         <<<1, S::experts, 0, execution.stream()>>>(storage, (routes.ids.ne[1] + 7) / 8, plan);
     CUDA_CHECK(cudaGetLastError());

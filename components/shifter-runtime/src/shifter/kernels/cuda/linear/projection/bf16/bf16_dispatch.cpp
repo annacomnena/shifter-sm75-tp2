@@ -60,6 +60,19 @@ constexpr std::array kShapes{
     ShapeEntry{4608, 4608, select_bf16_n4608_k4608},
     ShapeEntry{2560, 4608, select_bf16_n2560_k4608},
     ShapeEntry{256, 5120, select_bf16_n256_k5120},
+    ShapeEntry{256, 8192, select_bf16_n256_k8192},
+    ShapeEntry{8192, 256, select_bf16_n8192_k256},
+    ShapeEntry{4, 8192, select_bf16_n4_k8192},
+    ShapeEntry{12288, 2048, select_bf16_n12288_k2048},
+    ShapeEntry{9216, 2048, select_bf16_n9216_k2048},
+    ShapeEntry{8192, 2048, select_bf16_n8192_k2048},
+    ShapeEntry{2048, 4096, select_bf16_n2048_k4096},
+    ShapeEntry{2048, 2048, select_bf16_n2048_k2048},
+    ShapeEntry{640, 2048, select_bf16_n640_k2048},
+    ShapeEntry{64, 2048, select_bf16_n64_k2048},
+    ShapeEntry{257, 2048, select_bf16_n257_k2048},
+    ShapeEntry{4096, 2048, select_bf16_n4096_k2048},
+    ShapeEntry{256, 2048, select_bf16_n256_k2048},
 };
 void check_blas(cublasStatus_t status) {
     if(status != CUBLAS_STATUS_SUCCESS)
@@ -87,19 +100,40 @@ void dense_bf16_head(const Tensor& x, const Weight& weight, Tensor& out, cudaStr
     launch_bf16_gemm(weight.qdata, x, out, weight.n, weight.k, stream);
 }
 
-} // namespace
-
-Bf16Launch select_bf16_a16_launch(std::int32_t n, std::int32_t k, std::int32_t t) {
-    if (t <= 0) throw std::invalid_argument("bf16 linear: T must be positive");
+// ShapeEntry::select may decline a token range (nullptr) to keep the previous
+// schedule for batches outside the tuned window. "No selection" and "unsupported
+// shape" stay distinct: only the latter is an error.
+Bf16Launch try_select_bf16_a16_launch(std::int32_t n, std::int32_t k, std::int32_t t) {
+    if (t <= 0) return nullptr;
     if (n == 248320 && k == 5120) return dense_bf16_head;
     for (const auto& entry : kShapes) {
-        if (entry.n == n && entry.k == k) return entry.select(t);
+        if (entry.n == n && entry.k == k) {
+            if (auto launch = entry.select(t)) return launch;
+            break;
+        }
     }
     if ((n == 5120 && (k == 3072 || k == 8704 || k == 10240)) ||
         (k == 5120 && (n == 3072 || n == 512 || n == 1024 || n == 7168 || n == 8192 || n == 17408)) ||
         ((k == 2048 || n == 2048) && (n > 0 && k > 0))) {
         return dense_bf16_head;
     }
+    return nullptr;
+}
+
+// The shape registry selects the tuned kernels for every caller, but the
+// hyper-connection matrix products are the only callers whose chunking
+// contract tolerates a token-count-dependent reduce order. PLE and the public
+// projection ops keep their previous cuBLAS selection so their full/chunked
+// equality tests remain exact.
+bool bf16_matrix_product_tuned(std::int32_t n, std::int32_t k) {
+    return (n == 4 && k == 8192) || (n == 256 && k == 8192) || (n == 8192 && k == 256);
+}
+
+} // namespace
+
+Bf16Launch select_bf16_a16_launch(std::int32_t n, std::int32_t k, std::int32_t t) {
+    if (t <= 0) throw std::invalid_argument("bf16 linear: T must be positive");
+    if (auto launch = try_select_bf16_a16_launch(n, k, t)) return launch;
     throw std::invalid_argument("bf16 linear: unsupported shape");
 }
 
@@ -137,6 +171,29 @@ void bf16_matrix_product(const Tensor& weight, const Tensor& input, Tensor& outp
         input.ne[1] != output.ne[1] || overlaps_output(weight) || overlaps_output(input))
         throw std::invalid_argument("invalid BF16 matrix product operands");
 
+    const auto aligned = [](const void* pointer) {
+        return pointer && reinterpret_cast<std::uintptr_t>(pointer) % 16 == 0;
+    };
+    // The registry describes the contraction as [output, K] row-major; the
+    // caller's operand tensor is its transposed [K, output] view.
+    Weight described;
+    described.device         = weight.device;
+    described.qdata          = weight.data;
+    described.payload_bytes  = weight.bytes();
+    described.qtype          = QType::BF16;
+    described.layout         = QuantLayout::Contiguous;
+    described.ndim           = 2;
+    described.n              = weight.ne[1];
+    described.k              = weight.ne[0];
+    described.shape[0]       = described.padded_shape[0] = described.n;
+    described.shape[1]       = described.padded_shape[1] = described.k;
+    const auto launch = detail::try_select_bf16_a16_launch(
+        described.n, described.k, input.ne[1]);
+    if (launch && aligned(weight.data) && aligned(input.data) && aligned(output.data) &&
+        detail::bf16_matrix_product_tuned(described.n, described.k)) {
+        launch(input, described, output, execution.stream());
+        return;
+    }
     detail::launch_bf16_gemm(weight.data, input, output, weight.ne[1], weight.ne[0],
                              execution.stream());
 }

@@ -35,6 +35,7 @@ struct StateImageSpec {
     std::optional<DFlashLocalStateSpec> dflash_local;
     std::optional<PleConvStateSpec> ple_conv;
     std::optional<IndexerTailStateSpec> indexer_tail;
+    std::optional<IndexerTailStateSpec> mtp_indexer_tail;
 };
 
 struct StateImageDeviceLayout {
@@ -47,12 +48,33 @@ struct StateImageDeviceLayout {
     std::optional<StateField> indexer_tail_rotation;
     std::optional<StateField> indexer_tail_count;
     std::optional<StateField> indexer_committed_groups;
+    std::optional<StateField> mtp_indexer_tail;
+    std::optional<StateField> mtp_indexer_tail_rotation;
+    std::optional<StateField> mtp_indexer_tail_count;
+    std::optional<StateField> mtp_indexer_committed_groups;
+
+    [[nodiscard]] bool has_target_indexer() const noexcept {
+        return indexer_tail && indexer_tail_rotation && indexer_tail_count &&
+               indexer_committed_groups;
+    }
+
+    [[nodiscard]] bool has_mtp_indexer() const noexcept {
+        return mtp_indexer_tail && mtp_indexer_tail_rotation && mtp_indexer_tail_count &&
+               mtp_indexer_committed_groups;
+    }
 };
 
 [[nodiscard]] StateImageDeviceLayout plan_state_image_layout(const StateImageSpec& spec);
 
 class StateImageViews {
 public:
+    struct IndexerSnapshot {
+        LayoutRegion tail;
+        LayoutRegion rotation;
+        LayoutRegion count;
+        LayoutRegion frontier;
+    };
+
     StateImageViews(MemorySpan arena, const StateImageDeviceLayout& layout);
 
     [[nodiscard]] StateImageStorage& storage() noexcept { return storage_; }
@@ -78,6 +100,9 @@ public:
 
     [[nodiscard]] Tensor ple_conv_tensor(std::uint32_t layer, std::int64_t offset) const;
     [[nodiscard]] bool has_indexer_tail() const noexcept {
+        return has_target_indexer();
+    }
+    [[nodiscard]] bool has_target_indexer() const noexcept {
         return indexer_tail_ && indexer_tail_rotation_ && indexer_tail_count_ &&
                indexer_committed_groups_;
     }
@@ -93,6 +118,21 @@ public:
                                                     const Tensor& offsets) const;
     [[nodiscard]] StateFieldView indexer_committed_groups(std::uint32_t layer,
                                                           const Tensor& offsets) const;
+    [[nodiscard]] bool has_mtp_indexer_tail() const noexcept {
+        return mtp_indexer_tail_ && mtp_indexer_tail_rotation_ && mtp_indexer_tail_count_ &&
+               mtp_indexer_committed_groups_;
+    }
+    [[nodiscard]] IndexerSnapshot mtp_indexer_snapshot() const;
+    [[nodiscard]] StateFieldView mtp_indexer_tail(const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView mtp_indexer_tail_rotation(const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView mtp_indexer_tail_count(const Tensor& offsets) const;
+    [[nodiscard]] StateFieldView mtp_indexer_committed_groups(const Tensor& offsets) const;
+    [[nodiscard]] std::size_t mtp_indexer_snapshot_bytes() const;
+    void capture_mtp_indexer(std::int64_t image_offset, MemorySpan destination,
+                             CudaExecutionView execution) const;
+    void restore_mtp_indexer(const IndexerSnapshot& snapshot, std::int64_t image_offset,
+                             MemorySpan source,
+                             CudaExecutionView execution) const;
 
 private:
     StateImageStorage storage_;
@@ -105,6 +145,10 @@ private:
     std::optional<StateField> indexer_tail_rotation_;
     std::optional<StateField> indexer_tail_count_;
     std::optional<StateField> indexer_committed_groups_;
+    std::optional<StateField> mtp_indexer_tail_;
+    std::optional<StateField> mtp_indexer_tail_rotation_;
+    std::optional<StateField> mtp_indexer_tail_count_;
+    std::optional<StateField> mtp_indexer_committed_groups_;
 };
 
 } // namespace shifter_native::models::qwen3_5

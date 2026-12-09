@@ -39,10 +39,11 @@ __device__ inline float channel_group_outlier(ChannelMatrix m,int row,int assign
 }
 // G8 append/shift specializes decoding. Compact down staging uses K tiles of
 // 128 and fetches sparse correction columns directly, instead of caching K=512.
-template<bool Gate,int Bits,int BT=32,bool StaticAppend=false,bool CacheDownWeights=true,bool DirectPacked=false,bool SparseGate=false>
+template<bool Gate,int Bits,int BT=32,bool StaticAppend=false,bool CacheDownWeights=true,bool DirectPacked=false,bool SparseGate=false,bool Adaptive=false>
 __global__ __launch_bounds__((BT/8)*32,(BT>=64?2:4)) void channel_group_mma(ExpertMatrixDeviceView bank,GroupedStorage groups,PquantA8Workspace a,float* activation,__nv_bfloat16* values) {
  constexpr bool FixW=true,FixX=true;
  constexpr int BR=64,BK=(!Gate&&BT>=64&&CacheDownWeights)?64:128,K=Gate?2048:512;
+ if constexpr(Adaptive) { if(groups.info->selected_columns!=BT)return; }
  const int job=blockIdx.y;if(job>=groups.info->jobs)return;
  const int expert=groups.job_experts[job],base=groups.offsets[expert]+groups.job_columns[job];
  const int count=min(BT,groups.offsets[expert+1]-base),rb=blockIdx.x*(Gate?32:64);
@@ -202,9 +203,10 @@ __global__ __launch_bounds__((BT/8)*32,(BT>=64?2:4)) void channel_group_mma(Expe
 }
 
 __device__ inline int channel_wide_swizzle(int r,int c){return c^((r&7)<<4);}
-template<int BT,bool StaticAppend=false>
+template<int BT,bool StaticAppend=false,bool Adaptive=false>
 __global__ __launch_bounds__((BT/8)*32,(BT>=64?2:4)) void channel_group_mma_wide(ExpertMatrixDeviceView bank,GroupedStorage groups,PquantA8Workspace a,float* activation,__nv_bfloat16* values) {
  constexpr bool Gate=true;constexpr int Bits=4,BR=128,BK=128,K=2048;
+ if constexpr(Adaptive) { if(groups.info->selected_columns!=BT)return; }
  const int job=blockIdx.y;if(job>=groups.info->jobs)return;
  const int expert=groups.job_experts[job],base=groups.offsets[expert]+groups.job_columns[job];
  const int count=min(BT,groups.offsets[expert+1]-base),rb=blockIdx.x*(Gate?BR/2:BR);
@@ -318,13 +320,82 @@ inline void channel_group_products_tiled(const Tensor& x,const RoutedSwiGLUProfi
  else channel_group_mma<false,6,BT,StaticAppend,CacheDownWeights><<<dim3(32,jobs),(BT/8)*32,0,stream>>>(experts.bank.down,storage.groups,dn,nullptr,values);
  CUDA_CHECK(cudaGetLastError());
 }
-inline void channel_group_products(const Tensor& x,const RoutedSwiGLUProfile& p,const CudaSwiGLUExperts& e,const ExpertStorage& s,CudaExecutionView v) {
+inline void channel_group_products(const Tensor& x,const RoutedSwiGLUProfile& p,const CudaSwiGLUExperts& e,const ExpertStorage& s,CudaExecutionView v,int tile_columns) {
     constexpr std::string_view architecture = SHIFTER_NATIVE_COMPILED_ARCHITECTURE;
     constexpr bool sm86 = architecture == "86" || architecture == "86-real";
+    constexpr bool sm75 = architecture == "75" || architecture == "75-real";
     const bool appended = p.ffn.gate_up_type == QType::PQ_INT4_G8_A1S1_BF16 &&
         (p.ffn.down_type == QType::PQ_INT5_G8_A1S1_BF16 ||
          p.ffn.down_type == QType::PQ_INT6_G8_A1S1_BF16);
-    if (channel_group_columns(x.ne[1]) == 32) {
+    if (tile_columns == kAdaptiveTileColumns) {
+        if constexpr (!sm75) {
+            throw std::invalid_argument(
+                "adaptive grouped tile requires SM75");
+        } else if (
+            p.ffn.gate_up_type != QType::PQ_INT4_G8_A1S1_BF16 ||
+            p.ffn.down_type != QType::PQ_INT5_G8_A1S1_BF16) {
+            throw std::invalid_argument(
+                "adaptive grouped tile requires SQ4 GU and SQ5 down");
+        } else {
+            const int assignments = 8 * x.ne[1];
+            const auto stream = v.stream();
+            const int jobs32 =
+                std::min(assignments, assignments / 32 + 256);
+            const int jobs64 =
+                std::min(assignments, assignments / 64 + 256);
+            auto gu = channel_quant_storage(
+                s.grouped_io, assignments, 2048);
+            auto dn = channel_quant_storage(
+                s.channel_down, assignments, 512);
+            auto* act =
+                static_cast<float*>(s.grouped_activation);
+            auto* values =
+                static_cast<__nv_bfloat16*>(s.grouped_io);
+            if (x.ne[1] > 128) {
+                channel_group_quantize<false>
+                    <<<(assignments + 3) / 4, 128, 0, stream>>>(
+                        static_cast<const __nv_bfloat16*>(x.data), nullptr,
+                        e.bank.gate_up, s.groups, gu);
+            } else {
+                channel_group_quantize_block<false>
+                    <<<assignments, 256, 0, stream>>>(
+                        static_cast<const __nv_bfloat16*>(x.data), nullptr,
+                        e.bank.gate_up, s.groups, gu);
+            }
+            constexpr int wide_bytes = 50176;
+            CUDA_CHECK(cudaFuncSetAttribute(
+                channel_group_mma_wide<64, true, true>,
+                cudaFuncAttributeMaxDynamicSharedMemorySize, wide_bytes));
+            channel_group_mma<true, 4, 32, false, true, false, false, true>
+                <<<dim3(16, jobs32), 128, 0, stream>>>(
+                    e.bank.gate_up, s.groups, gu, act, nullptr);
+            channel_group_mma_wide<64, true, true>
+                <<<dim3(8, jobs64), 256, wide_bytes, stream>>>(
+                    e.bank.gate_up, s.groups, gu, act, nullptr);
+            if (x.ne[1] > 128) {
+                channel_group_quantize<true>
+                    <<<(assignments + 3) / 4, 128, 0, stream>>>(
+                        nullptr, act, e.bank.down, s.groups, dn);
+            } else {
+                channel_group_quantize_block<true>
+                    <<<assignments, 256, 0, stream>>>(
+                        nullptr, act, e.bank.down, s.groups, dn);
+            }
+            channel_group_mma<
+                false, 5, 32, false, true, false, false, true>
+                <<<dim3(32, jobs32), 128, 0, stream>>>(
+                    e.bank.down, s.groups, dn, nullptr, values);
+            channel_group_mma<
+                false, 5, 64, true, false, false, false, true>
+                <<<dim3(32, jobs64), 256, 0, stream>>>(
+                    e.bank.down, s.groups, dn, nullptr, values);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
+    const int actual_tile_columns =
+        tile_columns ? tile_columns : channel_group_columns(x.ne[1]);
+    if (actual_tile_columns == 32) {
         if constexpr (sm86) {
             if (x.ne[1] <= 32 && appended) {
                 channel_group_products_tiled<32, true, false, true>(x, p, e, s, v);
@@ -332,10 +403,14 @@ inline void channel_group_products(const Tensor& x,const RoutedSwiGLUProfile& p,
             }
         }
         channel_group_products_tiled<32>(x, p, e, s, v);
-    } else if (appended) {
-        channel_group_products_tiled<64, true, false>(x, p, e, s, v);
+    } else if (actual_tile_columns == 64) {
+        if (appended) {
+            channel_group_products_tiled<64, true, false>(x, p, e, s, v);
+        } else {
+            channel_group_products_tiled<64>(x, p, e, s, v);
+        }
     } else {
-        channel_group_products_tiled<64>(x, p, e, s, v);
+        throw std::invalid_argument("unsupported grouped token tile");
     }
 }
 template<class Output>

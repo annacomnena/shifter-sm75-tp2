@@ -12,7 +12,7 @@ import pytest
 
 _COMPONENT = Path(__file__).resolve().parents[1]
 _REPO = _COMPONENT.parents[1]
-_BUILD = _COMPONENT / "build-sm75" / "cuda"
+_BUILD = _REPO / "build-sm75" / "cuda"
 
 
 @pytest.fixture(scope="module")
@@ -44,6 +44,10 @@ def probe(tmp_path_factory, native_lib_dir):
         f"-I{_COMPONENT / 'src'}",
         *_feature_flags(),
         str(_COMPONENT / "tests/native/indexer_state_layout_probe.cpp"),
+        str(_BUILD / "models/CMakeFiles/shifter_native_model_execution.dir/"
+                   "__/__/shifter/qwen3_5/native/state/state_image.cpp.o"),
+        str(_BUILD / "models/CMakeFiles/shifter_native_model_execution.dir/"
+                   "__/__/shifter/qwen3_5/native/program/resources.cpp.o"),
         str(_BUILD / "models/libshifter_native_model_execution.a"),
         str(_BUILD / "models/libshifter_native_model_loading.a"),
         f"-L{native_lib_dir}",
@@ -59,6 +63,8 @@ def probe(tmp_path_factory, native_lib_dir):
         "-lshifter_native_deployment",
         f"-L{_BUILD / 'text'}",
         "-lshifter_native_text",
+        "-Wl,--exclude-libs,ALL",
+        "-Wl,-Bsymbolic-functions",
         "-o",
         str(output),
     ]
@@ -98,3 +104,11 @@ def test_indexer_state_uses_three_tail_slots_and_three_rotation_slots(probe):
     assert result["tail_count_planes"] == 10
     assert result["frontier_planes"] == 10
     assert result["frontier_actual_elements"] == 1
+
+
+def test_mtp_indexer_state_is_one_independent_layer(probe):
+    result = probe.inspect(10, 3)
+    assert result["mtp_layer_planes"] == 1
+    assert result["mtp_tail_planes"] == 1
+    assert result["mtp_frontier_planes"] == 1
+    assert result["mtp_snapshot_bytes"] > 0

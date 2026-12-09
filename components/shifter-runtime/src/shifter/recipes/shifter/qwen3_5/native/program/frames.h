@@ -13,6 +13,7 @@ namespace shifter_native::models::qwen3_5 {
 
 struct FrameSpec {
     std::int32_t hidden               = 0;
+    std::int32_t conditioning_hidden  = 0;
     std::int32_t output_rows          = 0;
     std::int32_t public_tokens        = 0;
     std::uint32_t prefill_chunk       = 0;
@@ -65,6 +66,7 @@ struct MtpFrameLayout {
     TensorRegion base_conditioning;
     TensorRegion ar_hidden;
     TensorRegion next_hidden;
+    TensorRegion proposal_hidden;
     TensorRegion drafts;
     TensorRegion proposal_logits;
     TensorRegion history_conditioning;
@@ -108,6 +110,7 @@ struct FrameLayout {
     TensorRegion cache_positions;
     TensorRegion rope_positions;
     TensorRegion hidden;
+    std::optional<TensorRegion> conditioning_hidden;
     std::optional<TensorRegion> input_embeddings;
     std::optional<TensorRegion> visual_indices;
     std::optional<TensorRegion> logits;
@@ -128,7 +131,7 @@ struct MtpStepView {
 };
 
 struct MtpFrame {
-    Tensor base_conditioning, ar_hidden, next_hidden, drafts, proposal_logits;
+    Tensor base_conditioning, ar_hidden, next_hidden, proposal_hidden, drafts, proposal_logits;
     Tensor history_conditioning, history_ids, history_positions, history_rope_positions,
         history_columns;
     Tensor step_positions, step_rope_positions, step_valid_columns;
@@ -146,7 +149,7 @@ struct DFlashFrame {
 };
 
 struct FrameInputView {
-    Tensor ids, cache_positions, rope_positions, hidden;
+    Tensor ids, cache_positions, rope_positions, hidden, conditioning_hidden;
 };
 
 // One stable device frame and its pinned transfer storage. The execution ticket retains both
@@ -184,7 +187,7 @@ public:
     Tensor commit_destination_offsets, last_columns, count_columns, accepted_columns;
     Tensor draft_append_starts, draft_append_ends;
     Tensor output_tokens, output_counts;
-    Tensor input_ids, cache_positions, rope_positions, hidden;
+    Tensor input_ids, cache_positions, rope_positions, hidden, conditioning_hidden;
     Tensor input_embeddings;
     Tensor visual_indices;
     Tensor logits, target_argmax, masks, score_targets, score_logprobs;

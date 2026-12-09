@@ -1,0 +1,12 @@
+===[ PERF-01 two-case GPU pytest ]===
+xid baseline: 203 rows (marker 2026-12-08T02:02:03.053138627)
+gpu before:
+    0, 959 MiB, 22528 MiB, 51, 19 %, P2
+    1, 58 MiB, 22528 MiB, 45, 24 %, P8
+..                                                                       [100%]
+2 passed in 25.13s
+gpu after:
+    0, 959 MiB, 22528 MiB, 51, 18 %, P2
+    1, 58 MiB, 22528 MiB, 44, 24 %, P8
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

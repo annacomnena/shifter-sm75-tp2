@@ -109,6 +109,11 @@ class PreparedRecipe {
     void bind_regions(const std::map<std::string, std::string> &);
     void bind_kernels(const std::map<std::string, std::string> &);
     void configure_shi4(const std::vector<std::vector<float>> &, bool three = false);
+    void enable_qsa_trace(bool enabled);
+    std::vector<std::vector<std::int32_t>> take_qsa_trace();
+    // Diagnostic-only per-layer BF16 residual snapshots for TP=1 numerical work.
+    void enable_layer_trace(bool enabled);
+    std::vector<std::vector<std::uint16_t>> take_layer_trace();
 
   private:
     struct Impl;

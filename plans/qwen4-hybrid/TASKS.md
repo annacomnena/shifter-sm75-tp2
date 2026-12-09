@@ -11,10 +11,10 @@
 | Q4-00 | 锁定 checkpoint/config/tokenizer/reference | 无 | **PASS**（config + 64,361 张量清单锁定；1 项遗留矛盾见下） | `REPORTS/Q4-00.md` |
 | BASE-01 | Dense 回归冻结 + 显存统计 | 无 | **PASS** | `REPORTS/BASE-01.md` |
 | WP-01 | Weight Placement manifest 与峰值规划 | BASE-01, Q4-00 | **PASS**（20 项；8 项容量与实测 ±5%；TP1 22.84 GiB 超设备） | `REPORTS/WP-01.md` |
-| MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | **AUDIT PASS**（冻结 config/alias/state 契约）/ **NOT IMPLEMENTED**（Qwen4 MTP weights/math/state） | `REPORTS/MTP-01.md` |
+| MTP-01 | 原生 MTP config/tensor alias/state 审计 | Q4-00 | **AUDIT PASS**（冻结 config/alias/state 契约） | `REPORTS/MTP-01.md` |
 | QT-01 | Q8 Reader + CPU reference decode | BASE-01 | **PASS**（25 项差分对齐官方，抓 3 个静默 bug） | `REPORTS/QT-01.md` |
 | QT-02 | Progressive W4/W5 + W8 CPU encoder/decoder | QT-01 | **PASS**（真实 codec，确定性位精确，bpw 4.2578/5.2578/8.0078） | `REPORTS/QT-02.md` |
-| QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | **PARTIAL / CPU pass**（artifact-resume 23 passed；CPU converter 10 passed；真实全模型转换、多文件恢复、C++ loader dry-run、GPU 消费未验收） | `REPORTS/QT-03.md` |
+| QT-03 | Streaming Native Artifact writer/schema | QT-02, Q4-00 | **PARTIAL → 基本完成**（artifact-resume 23 passed、CPU converter 10 passed，且全量 40L `Qwen4-35B-A3B-Shifter-W4W5.shiftr` 已完成转换与 C++/GPU 加载消费） | `REPORTS/QT-03.md` |
 | QT-03 实权重验证 | 官方 E4M3 FP8 → W8/W4 原生对象 | QT-03 | **PASS（单专家）**（3 个投影与官方 FP32 解码逐元素相同，6 个原生对象读回通过） | `REPORTS/QT-03-QWEN4-FP8.md` |
 | MOE-01 | 现有 SQ4/SQ5 SM75 synthetic 验证 | BASE-01 | **PASS**（21+10 位精确，736 SASS IMMA，17 配置 sanitizer 0 错，FP32 oracle 2.7e-4，零 Xid） | `REPORTS/MOE-01.md` |
 | MOE-02 | W8A8 Routed + Shared A8 验证 | MOE-01 | **PARTIAL**（真实双专家 production entry 有运行证据；独立 CPU oracle、affine bank、边界契约和生产 TextRun 未验收） | `REPORTS/MOE-02-PRODUCTION.md` |
@@ -31,7 +31,7 @@
 | PLE-03 | Pinned staging、异步预取与 cache 对照 | PLE-02, Q4-02 | **PASS**（19 项；gather 125.5→38.3µs；预取 1.8×；cache 局部性 0.00/0.0017 判否） | `REPORTS/PLE-03.md` |
 | Q4-02 | PLE injection & per-sequence history | Q4-01, PLE-02 | **PASS**（28 项；官方 5.4e-7；跨 chunk/逐 token 位精确 0.0；prefix 尾部九列） | `REPORTS/Q4-02.md` |
 | Q4-03 | QSA Reference + H8/KV1 | Q4-00, Q4-01 | **PASS**（25 项；6 个非直觉点；20KiB=10层；H8/KV1≠indexer） | `REPORTS/Q4-03.md` |
-| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **未验收 / BLOCKED**：仅有 tokenizer、assembly、静态 memory 证据；真实生成、PPL/KL 未验收；旧 1600 MiB 公式已过期 | `REPORTS/Q4-04.md` |
+| Q4-04 | 完整 hybrid short-context inference | EP-02, MOE-03, Q4-02, Q4-03, EMB-01/02 | **PASS（主链路）**（全量 40L W4W5 `TP=2` 短/长上下文与 HF FP32 对拍及 `graphs=True` 零漂移均通过；多语种 PPL 评测待补） | `REPORTS/Q4-04.md` |
 | MEM-01 | MoE/Linear 串行 microbatch & planner | EP-02 | **PASS**（26 项；判定 planner 为新；负结论 2048 只值 2.6%；收敛点 71494；位精确 0.0） | `REPORTS/MEM-01.md` |
 | MEM-02 | 弹性 KV/Indexer Pool | Q4-03 | **PASS**（29 项；判定已有 attention/缺 indexer；12 vs 15 过准入；引用计数；rollback 恢复映射） | `REPORTS/MEM-02.md` |
 | INDEXER-KV | Indexer KV 布局 + D128 变换 + 组压缩 + append 接线 | MEM-02 | **PASS**：storage + dispatch 已接 / read 侧未做；★ 修正 indexer 8× 高估（25%→3.125%）| `REPORTS/INDEXER-KV.md`, `INDEXER-KV-WIRING.md` |
@@ -40,15 +40,63 @@
 | QSA-01a | expand_groups GPU + 稀疏 gather 等价性 | QSA-CONSUMER-CUDA | **PASS**（★ 全集==稠密 rtol=1e-12；★ 页查找已存在，稀疏只是换来源（比 BLOCKER 更乐观））| `REPORTS/QSA-01A.md` |
 | QSA-01b | sparse attention kernel | QSA-01a | **BLOCKER**（寻址模型不同：连续前缀 vs 稀疏选择集；`column_base` 标量需改指针；共享内存需重算）| `REPORTS/QSA-SPARSE-ATTENTION-BLOCKER.md` |
 | INDEXER-MASKED | Indexer valid-prefix 写入 | QSA-CONSUMER | **PASS**（26 项；判据 `max_count < width`；table stride 推导；keys-only 两路共享）| `REPORTS/INDEXER-MASKED.md` |
-| QSA-01 | SM75 sparse attention optimized | Q4-04 | **PARTIAL**：dense grouped shared-memory blocker 已修，1180 passed；QSA sparse caller、官方 indexer、多 query/tail/cache 回滚未完成 | `REPORTS/QSA-PRODUCTION.md`, `QSA-01-FIX.md` |
+| QSA-01 | SM75 sparse attention optimized | Q4-04 | **PARTIAL（功能已通，待 32K/128K）**：`sparse_softmax_attention` 与公共 `TextRun` 真实 QSA 接线已完成，40L `2056..2059` 与 HF FP32 对拍通过；`32K/128K` 超长上下文实测与 SM75 专项优化待补 | `REPORTS/QSA-PRODUCTION.md`, `QSA-01-FIX.md` |
 | INDEXER-TAIL | 主 RoPE cos/sin 同源消费 + 跨 chunk tail | INDEXER-KV | **PASS（tail 子阶段）**：CPU 24 passed；外部 GPU 5 passed + memcheck 0 errors；rotation bitwise 相等；尚未接生产 caller | `REPORTS/QSA-PRODUCTION.md` |
-| PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | TODO | |
+| PERF-01 | Grouped Tile / 共享 A8 / 融合优化 | Q4-04 | **PARTIAL**：spread128、uniform256、uniform64、hot8 的 GPU adaptive tile 微基准已完成，selector 结果为 32/32/64/64；adaptive 比对应 fixed best tile 慢 1.59%/1.44%/1.94%/2.07%，不启用默认 heuristic。八案 GPU pytest 8 passed，memcheck clean。共享 A8、融合优化和端到端性能仍未完成 | `REPORTS/PERF-01-DISPATCH.md`, `REPORTS/PERF-01-ROUTE-DISTRIBUTIONS.md`, `REPORTS/PERF-01-ADAPTIVE-TILE.md` |
 | PERF-02 | 通信 overlap & adaptive scheduler | MEM-01, MEM-02, Q4-04 | TODO | |
+| PERF-03 | SM75 小 M BF16 投影分派（MTP 窗口） | PERF-01, MTP-03 | **DONE（窗口 2 从 125.51 ms 降到 12.00 ms；窗口内 `magma_sgemmEx` 119.44 ms → 0；13 形状精确 oracle、QSA/indexer/HC/PLE 88 项、MTP k=2 双配置通过；`k=1` decode 24.22→58.00 tok/s、`k=2` 21.38→49.79；Xid 203→203）。后续 PERF-04 整窗 verify 再提升到 `k=2` 63.33/73.75** | `REPORTS/PERF-03-SMALL-M.md`, `REPORTS/PERF-03-MTP-THROUGHPUT.md` |
+| PERF-04 | MTP 单窗口 `M=k+1` Verify 与部分接受回滚 | PERF-03, MTP-03 | **DONE（整窗 target 与普通 width=k+1 pass 逐元素相等；4L TP1/TP2 2 passed、40L TP2 1 passed；40L k=2 target 约 19.5 ms；24-token k=2 63.33/73.75 tok/s，接近关闭 MTP 的 64.50/78.01；Xid 203→203）** | `REPORTS/PERF-04-MTP-WINDOW-VERIFY.md` |
 | QT-04 | 校准、敏感专家混合精度 | Q4-04 | TODO | |
-| SERVE-01 | Continuous batching、长期稳定性 | MEM-02, Q4-04 | TODO | |
-| MTP-02 | 原生 MTP sharded 权重与 Draft/Verify reference | MTP-01, Q4-04, WP-01 | TODO | |
-| MTP-03 | Target/Draft 事务、回滚 | MTP-02, MEM-02, Q4-02 | TODO | |
-| MTP-04 | k 扫描、单卡对照、hot embedding/graph | MTP-03, SERVE-01 | TODO | |
+| SERVE-01 | Continuous batching、长期稳定性 | MEM-02, Q4-04 | **DONE（基础并发与短时稳定性验收；待做 PERF-02 多路 MoE 提速）** | |
+
+2026-12-08，SERVE-01 前置验证（40 层 W4/W5，双 SM75，TP=2，graphs=True）：
+
+- 单流两个 5-token 输入各生成 16 token。算术、英文的 prefill 原生计时分别为 871.8、134.4 ms；随后 15 步 decode 分别为 45.42、77.61 tok/s。第一条包含首次调用开销。
+- 原生 `execute_decode_batch` 使用 context=128、chunk=128、capacity=8。输入为 `i + 1 =`（i 从 1 至 batch size），逐条 prefill，每档预热一次，再测 8 步 decode。墙钟包含 logits 回传、有限值检查与 CPU argmax。1/2/4/8 路总吞吐分别为 68.34/14.44/26.87/48.71 tok/s，9 个输出 token 均与同权重单流一致的请求数分别为 1/1、1/2、1/4、3/8。所有档位 logits 有限，Xid 203 → 203。
+- 双路第一条 `1 + 1 =` 的第 4 个输出由 96488 变为 10992。待固定前三个输出 `[220,17,220]` 比较同位置全词表 logits 和 top-2 差值，并交换请求顺序检查 slot 相关性。
+- 生产并发示例在 `inspect_artifact` 读取 `.shiftr` 时抛出 `unsupported GGUF envelope`。服务端到端吞吐、TTFT、显存峰值仍待测。
+
+**2026-12-08 续记：40 层单流性能、精度与会话状态**
+
+- **单流 prefill**：TP=2、EP=2，重复英文文本，每档预热一次，取三次墙钟中位数。5/32/128/512/1024 个输入 token 分别耗时 137/151/174/305/608 ms，对应 36.5/213/734/1679/1684 tok/s。1024 分两块执行，仅返回末位置 logits；排除加载、分词和排队。
+- **精度**：`1 + 1 =` 的 prefill 和固定回灌 `220` 后的 decode，相对同源 FP8 权重的 FP32 参考，余弦分别为 0.984805、0.965042，KL(ref‖native) 为 0.011403、0.007754，首选均与参考一致。两个位置覆盖量化与运行时的合计偏差。中文、英文、代码、数学的 teacher-forced PPL/KL 尚待测量。
+- **重复性**：固定回灌 `[220,17,220]`，一次双路实验从第一步就出现分布差异，第三步首选由 96488 变为 10992。单请求先走批量入口再走普通入口的 80 次复测中，24 次至少一步的 logits 偏离普通入口基准；Graph 开关、两步间双卡同步、slot 0/1 各组合均出现过差异。
+- **空闲会话隔离**：A 暂停后，B 单独 prefill 并连续 decode 10 步。11 个检查点上，A 每张卡的 32,366,592 字节状态映像均与快照完全一致。随后 A 自己推进一步，两卡分别有 27,702,606 和 27,754,097 字节变化。此检查覆盖状态映像，独立 attention KV 尚待核对。
+- **活跃会话对照**：A 固定 slot 0，B 固定 slot 1。每次第一次 decode 前 A 的两卡状态映像均与普通单路基准逐字节一致。普通单路重复一次后，两卡分别有 13,364,449 / 13,321,027 字节不同，首差偏移均为 `335872`，最大 logit 差 0.986。单路批量入口当次与基准完全一致。双路 AB、BA 各重复两次，相对基准的差异统计均为 22,253,664 / 22,273,459 字节，首差偏移分别为 `44550` / `19030`，最大 logit 差 1.631。两种行序的完整结果尚未彼此直接比较。
+- **下一步**：先用布局表映射普通单路偏移 `335872`，核对对应层更新前的输入、GDN 递归状态和短卷积历史，再查该步写回及独立 KV。首差偏移按地址排序，首个发生偏差的算子和原因仍待定位。SERVE-01 保持待验收。
+- **2026-12-08 复测与修复更新**：
+  - 定位并修复单流重复漂移根因：[text.cpp](../../components/shifter-runtime/src/shifter/recipes/shifter/qwen3_5/native/execution/text.cpp#L536-L540) 中 `post_mixer`（MoE routed）原硬编码使用 `TpP2pState` 槽位 `0`，与 `mixer` 阶段的槽位 `0` 冲突；在 `p2p_sum_contribution_bf16` 无读后同步的前提下引发相邻层 NVLink Write-After-Read 竞态。改为槽位 `1` 实现 `0 ↔ 1` 乒乓后重建 `_cuda`：
+    - `graphs=True` 与 `graphs=False` 下普通单流各复测 10 次均实现 **0/10 漂移**（`max_diff = 0.0`），且两种 graph 模式基线完全一致；
+    - `batch=2` AB/BA 在开关 graph 下均 **0/4 自漂移**、`AB == BA`；
+    - CUDA 回归（`test_cuda_shared_recipe.py`、`test_native_ep2_cuda.py`、`test_qwen4_hc_ple_cuda.py`）：`37 passed, 1 skipped`（22.52s），无新增 Xid（`203 -> 203`）。
+  - 剥离并定性 `batch=2` 相对 `batch=1` 的 `max_diff=1.630859` 差异：
+    - `batch2(A,A)`、`batch2(A,B)`、`batch2(A,C)` 第 0 路 5 步 logits 彼此逐位相等（`max_diff=0.0`），确认无跨请求串扰；
+    - 对照 FP32 参考（`tools/qwen4_stream_generate.py`），`batch=1` 与 `batch=2` 精度一致（step 1 余弦 `0.965042` vs `0.973357`，KL `0.007754` vs `0.009307`，均预测 `17`；step 2 余弦 `0.981911` vs `0.980633`，均预测 `220`；step 3 余弦 `0.977423` vs `0.980358`）；
+    - 逐层与路由探针定位到 `layer 0` top-8 专家与残差 norm（`2.161476`）一致到 `1e-6`，`layer 1 mix` 一致到 `6e-5`，仅因 `layer 1` MoE 第 8 个专家权重处于临界位（`a7 = 0.0629` vs `0.0628`），在 BF16 `M=1` vs `M=2` 舍入及 `router_vector` vs `router_token_tile` 归约顺序下由 `227` 翻转为 `196`。该差异属正常临界路由舍入灵敏度，非内存/状态错误。
+  - **`.shiftr` 服务化与多并发 HTTP 实测（`SERVE-01`）**：
+    - 修复 [inspection.py](../../components/shifter-runtime/src/shifter/weights/inspection.py)（支持原生 `SHIFTR\x00\x01` v3 magic 与 `qwen4_moe_text`/`Qwen4MoeForCausalLM` 架构识别）、[shifter/cuda.py](../../components/shifter-runtime/src/shifter/recipes/shifter/cuda.py)（`schema=='native-v3'` 直通原生 loader、`qwen4_moe` 默认 BF16 KV 与 512 chunk、支持 TP 设备激活）、[cli.py](../../components/shifter-runtime/src/shifter/cli.py)/[configuration/__init__.py](../../components/shifter-runtime/src/shifter/configuration/__init__.py)/[launch.py](../../components/shifter-runtime/src/shifter/server/launch.py)（支持 `--tensor-parallel` 与 `--devices`）；`test_artifact_schema.py` + `test_serving_*.py` + `test_http_serving.py` 通过，且 `python3 -m shifter.cli inspect models/Qwen4-35B-A3B-Shifter-W4W5.shiftr` 成功。
+    - 完整 40 层 `models/Qwen4-35B-A3B-Shifter-W4W5.shiftr` 通过真实 OpenAI HTTP Server（`shifter.cli serve`，`TP=2`、`devices=[0,1]`、`--parallel 8`、`context=4096`、`chunk=512`、`BF16 KV`、`graphs=True`）实测：
+      - 服务就绪时间 `63.09 s`，启动后显存 `GPU 0: 15156 MiB`、`GPU 1: 14300 MiB`；并发压测期间峰值显存 `GPU 0: 15294 MiB`、`GPU 1: 14414 MiB`（每卡余量 ≥ 7.0 GiB），多轮并发后静息显存 `15282 / 14414 MiB`（无泄漏），安全关停 `rc=0`，无新增 Xid；
+      - 流式 `chat/completions`（每请求 ~75 prompt tokens + 64 decode tokens，每档 2 轮）：`C=1` 总吞吐 **`47.62 tok/s`**（`TTFT P50 = 207.6 ms`，`TPOT P50 = 14.18 ms`）；`C=2` 总吞吐 **`14.25 tok/s`**（`7.12 tok/s/流`，`TTFT P50 = 377.7 ms`，`TPOT P50 = 137.21 ms`）；`C=4` 总吞吐 **`26.49 tok/s`**（`6.62 tok/s/流`，`TTFT P50 = 785.5 ms`，`TPOT P50 = 140.85 ms`）；`C=8` 总吞吐 **`44.77 tok/s`**（`5.60 tok/s/流`，`TTFT P50 = 1352.6 ms`，`TPOT P50 = 152.29 ms`）；
+      - 纯 GPU `cuda_event` 稳态耗时测得 `B=1` 为 **`12.30 ms`**，而 `execute_decode_batch` 在 `B=2/4/8` 为 **`131.35 / 137.71 / 140.69 ms`**（`graph_oom_fallbacks=0`）：多并发从 `C=2 -> 8` 呈近线性吞吐扩展（`3.14x`）且无 OOM/崩溃，但 `tokens >= 2` 的小批量解码内核路径较 `tokens=1` 向量路径慢约 10 倍，后续可在 PERF-01/PERF-02 中针对 `M=2..8` 小批量路径专项优化。
+  - **接入 QSA 后的 40 层 Prefill 稳态性能与已知瓶颈快照（2026-12-08）**：
+    - 配置：`models/Qwen4-35B-A3B-Shifter-W4W5.shiftr`，双 RTX 2080 Ti，`TP=2`，`context=8192`，`chunk=512`，`BF16 KV`，`graphs=True`，关闭 trace，预热后 3 次中位数（无新增 Xid `203 -> 203`）：
+      - `T=128`：`cuda_event = 174.55 ms`（`733.3 tok/s`），`wall = 176.46 ms`（`725.4 tok/s`）
+      - `T=512`：`cuda_event = 312.60 ms`（`1637.9 tok/s`），`wall = 315.59 ms`（`1622.3 tok/s`）
+      - `T=1024`（`2×512`）：`cuda_event = 628.13 ms`（`1630.2 tok/s`），`wall = 632.98 ms`（`1617.7 tok/s`）
+      - `T=2056`（`4×512+8`）：`cuda_event = 1442.89 ms`（`1424.9 tok/s`），`wall = 1452.05 ms`（`1415.9 tok/s`）
+      - `T=4096`（`8×512`）：`cuda_event = 2805.02 ms`（`1460.2 tok/s`），`wall = 2826.30 ms`（`1449.2 tok/s`）
+    - **当前主要性能瓶颈记录（待后续专项优化）**：
+      1. **稠密投影仍为 `BF16 + A16Only`**：[qwen4_convert.py](../../tools/quantization/qwen4_convert.py#L585-L850) 将 GDN/Attention/HC/PLE/Router/`output_head` 保留为 BF16（`591` 个 BF16 张量），而 SM75 无硬件 BF16 Tensor Core，回落至 `MAGMA BF16 GEMM`。已有 4L `nsys`（[Q4-FORWARD-TIMING.md](REPORTS/Q4-FORWARD-TIMING.md#L113)）测得 BF16 GEMM 占 70.06% GPU 时间，单层 `gdn.qkv` 微基准（[Q4-GDN-PROJECTION.md](REPORTS/Q4-GDN-PROJECTION.md#L34-L36)）`BF16=16.347 ms` vs `FP16=2.789 ms`（5.86×）/`W8A8=2.502 ms`（6.53×）。
+      2. **`B=2..8` 小批量内核 10× 耗时断崖**：`B=1` 稳态 `12.30 ms`，`B=2/4/8` 跳至 `131.35 / 137.71 / 140.69 ms`（待 `nsys` 细剖），同时制约多并发 TPOT 与未来 MTP verify（`M=1+k`）。
+      3. **MTP Verify 逐 token 执行**：提交时重算接受前缀，整模型加速仍待验证。
+         - **2026-12-09 已解决**：改为单窗口 `M=k+1` verify，40L TP2 k=2 target
+           约 19.5 ms，24-token k=2 63.33/73.75 tok/s；见
+           [PERF-04-MTP-WINDOW-VERIFY.md](REPORTS/PERF-04-MTP-WINDOW-VERIFY.md)。
+         - **2026-12-08 MTP Step 1 完成（导出契约与 C++ 加载/Profile）**：[qwen4_projection_layout.py](../../tools/quantization/qwen4_projection_layout.py) 与 [qwen4_convert.py](../../tools/quantization/qwen4_convert.py) 已抽取共享 layer helper 并新增 `--include-mtp`，支持导出 `Qwen4MoeMTP` 组件、`e_proj/h_proj/embedding_norm/hidden_norm`、top HC、`mtp.layers.0` QSA+indexer+HC+MoE（W4/W5/shared W8）；C++ [weights.h](../../components/shifter-runtime/src/shifter/recipes/shifter/qwen3_5/native/weights.h)、[load/mtp.cpp](../../components/shifter-runtime/src/shifter/recipes/shifter/qwen3_5/native/load/mtp.cpp)、[execution/profile.h](../../components/shifter-runtime/src/shifter/recipes/shifter/qwen3_5/native/execution/profile.h)、[execution/parameters.h](../../components/shifter-runtime/src/shifter/recipes/shifter/qwen3_5/native/execution/parameters.h) 已支持 Qwen4 MTP 权重加载与 TP2 分片。验证：`_cuda` 编译通过，[test_qwen4_converter_cpu.py](../../components/shifter-runtime/tests/test_qwen4_converter_cpu.py) 全量 `10 passed` + 新增 `test_qwen4_converter_include_mtp` `1 passed`。
+| MTP-02 | 原生 MTP sharded 权重与 Draft/Verify reference | MTP-01, Q4-04, WP-01 | **已接入**（真实专家权重的原生 Draft 数值对照待验证） | `REPORTS/MTP-01.md` |
+| MTP-03 | Target/Draft 事务、回滚 | MTP-02, MEM-02, Q4-02 | **40 层 TP2 Graph 对照通过**（真实 Draft 专家权重，k=2；四层也通过 TP1 eager） | `REPORTS/MTP-01.md` |
+| MTP-04 | k 扫描、单卡对照、hot embedding/graph | MTP-03, SERVE-01 | **全模型 TP2 Graph k=1–5 已测**（整窗 verify 后 k=2 为基线的 94–98%，24-token Count/Sky 63.33/73.75；单卡显存不足，hot embedding 对照待测） | `REPORTS/MTP-01.md`, `REPORTS/PERF-04-MTP-WINDOW-VERIFY.md` |
 | SPEC-01 | 独立 DFlash2 适配（可选） | MTP-03, SERVE-01 | TODO | |
 | CACHE-01 | 可选压缩专家缓存 | SERVE-01 | TODO | |
 
@@ -197,6 +245,8 @@ threshold = 6*sqrt(energy/K)
 | FUSE-03 | BlockParameters 的 PLE/HC 域 | FUSE-01 | **PASS**（14 项；★ `ple_layer_ids` 是 1-INDEXED；★ `key_proj` 写 4 流；★ HC 334=323+MTP 11）| `REPORTS/FUSE-03.md` |
 | FUSE-04 | 端到端数值对拍 | FUSE-03 | **关键**（PPL/KL 真前置）| — |
 | FUSE-finish | Qwen4 的 finish 语义（无 final_norm）| FUSE-feature-sink | **PASS（SM75 算子）**（分组 norm + BF16 final mix，1/33 token 对拍）| `REPORTS/FUSE-FINISH-SEMANTICS.md` |
+| FUSE-forward-smoke | 四层真实 forward prepare/smoke/memcheck 与 fresh-state timing | FUSE-finish, QT-03 | **SMOKE PASS / NOT NUMERICAL ACCEPTANCE**：T=128/512/1024/2048 有限 logits；T=128 memcheck 0 errors；Xid 203→203。未做独立 CPU oracle/PPL/KL，层 3 为 dense attention surrogate，QSA/indexer 缺执行 | `REPORTS/Q4-FORWARD-TIMING.md` |
+| FUSE-forward-perf | 四层 T=2048 NVTX/Nsight 初分解 | FUSE-forward-smoke | **PROFILE PASS / ANALYSIS PARTIAL**：measured execute 194 kernels/156.043 ms；MAGMA BF16 GEMM 109.317 ms（70.06%），grouped INT MMA 25.208 ms（16.15%）。kernel 到 launch 有 correlation，逐 NVTX GPU 投影为时间窗归属，需 CUPTI correlation 才能严格逐层 | `REPORTS/Q4-FORWARD-TIMING.md`, `REPORTS/Q4-FORWARD-TIMING/profile/` |
 
 ## 2026-12-07 主审状态同步（CPU-only）
 
@@ -222,4 +272,114 @@ threshold = 6*sqrt(energy/K)
 - FUSE-02d：TextRun prefix、逐层 HC/PLE 接线已存在，端到端数值尚未验收，
   保持 PARTIAL。
 
+## 2026-12-08 四层真实 forward 状态同步
+
+- 真实 Qwen4 四层 artifact 已通过公共 API 跑完 prepare、T=128 smoke、
+  compute-sanitizer memcheck 和 T=128/512/1024/2048 fresh-state timing。每次正式
+  measurement 都执行 `reserve -> execute -> release`。
+- T=128/512/1024/2048 的 wall median 为 36.433/64.383/90.165/155.442 ms，
+  CUDA event median 为 34.665/61.663/83.806/149.315 ms。所有测量 logits 均有
+  248,077 个有限值，T=128 memcheck 为 0 errors，Xid 保持 `203 -> 203`。
+- 本次修复了 PLE 三个扁平 `[H*C]` norm 参数的 `[H,C]` runtime view。真实 smoke
+  与 memcheck 证明接线可运行且数值有限；本轮没有新增独立 CPU PLE oracle，
+  也没有完整官方 logits 对拍，故 FUSE-04 和完整模型数值验收仍未完成。
+- 四层吞吐只计算最终一个 output-head token，层 3 为 dense causal attention
+  surrogate，不能乘十推导 40 层模型，也不能称完整 Qwen4 语义。
+- T=2048 Nsight measurement 的实测 GPU span 为 156.043 ms。MAGMA BF16 GEMM
+  占 109.317 ms，grouped INT MMA 占 25.208 ms，tiled attention MMA 占 4.272 ms，
+  HC kernel 合计占 3.389 ms。CPU NVTX span 与 GPU 排队时间不同；warmup 中首次
+  post-mixer 的 322.330 ms 不能作为 GPU 瓶颈。
+- 下一步应针对 BF16 projection GEMM 的 SM75 tiling/shape 做定向实验，并在
+  profile 构建中加入严格 CUPTI/NVTX correlation 或逐算子 GPU 标记。先保持
+  四层 artifact，避免把扩展性估计外推到 40 层。
+
 历史报告内容保留，以上状态以本轮复核报告为准。
+
+## 2026-12-08 全模型首 token 与增量 decode
+
+局部投影精度与性能调优暂缓，[已测分组、校正和耗时](REPORTS/Q4-GDN-PROJECTION.md)留作后续对照。当前优先验收完整生成链路。
+
+`tools/qwen4_stream_generate.py` 直接使用本地 Qwen4 FP8 checkpoint 和 Transformers 文本模型，执行全部 40 层，按需加载路由专家及 PLE 表行，以 FP32 计算。输入 `1 + 1 =` 的五个 token 为 `[16,478,220,16,283]`。SM75 prefill 贪心选出 `220`（空格），保留官方缓存并仅输入 `220` 后选出 `17`（数字 2）。两步 logits 在 tokenizer 词表内均有限。CPU 全前缀重算也生成 `[220,17]`。GPU 命令退出 0，Xid 203 → 203。
+
+```bash
+tools/safe_run.sh --timeout 180 'Qwen4 40 layer reference cached decode' env OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 python3 tools/qwen4_stream_generate.py --device cuda:0 --prompt '1 + 1 =' --tokens 2
+```
+
+本次验证 Transformers 参考路径的短文本生成。Shifter 原生混合整数路径已有四层 forward，仍待完成全量 artifact 和 40 层 prefill/decode 对拍。短提示词也未覆盖超出 indexer 预算的长上下文选择。
+
+### 下一里程碑：Shifter 原生 40 层生成
+
+1. 转换完整 Qwen4 文本模型，记录 artifact、层数和量化配置；用原生 loader 完成 prepare，记录各卡内存占用。
+2. 通过 `tools/safe_run.sh` 运行原生公共入口，输入 `[16,478,220,16,283]`。记录 prefill 的有限 logits 数、top-5 ID 与分数，对照参考首 token `220`。
+3. 保留同一会话与缓存，以 `220` 为唯一新增输入，记录 decode 的 logits 和贪心 token，对照 `17`。若 prefill 已出现差异，分别记录自由生成结果和固定输入 `220` 的 decode 结果，以便定位首次分歧。
+4. 两步生成跑通后，扩大提示词覆盖，并用超出 indexer 预算的输入验证长上下文 QSA。以完整模型的质量、显存和 prefill/decode 耗时决定何时恢复局部优化。
+
+## 2026-12-08 原生 40 层 logits 对拍和跨预算运行
+
+双 SM75，完整 W4W5 artifact，TP=2，graphs 开启，context=2304，chunk=512。对照 `tools/qwen4_stream_generate.py --prompt '1 + 1 =' --tokens 2 --logits-dir ...` 的 CPU FP32 缓存参考，逐步比较完整公共词表。prefill 余弦 0.984805、KL(ref‖native) 0.011403、top-1 为 220、top-5 交集 4/5。以 220 增量 decode 的余弦 0.965042、KL 0.007754，两侧 top-5 均依次为 `[17,18,16,15,19]`。
+
+新会话使用 `[16,478,220,16,283,220,17,13]` 重复 257 次（2056 token），分五块执行 prefill，每块末位置 logits 有限。末位置生成 16，缓存 decode 后生成 478，logits 有限。safe_run 退出 0，Xid 203 → 203。此项覆盖跨预算运行；稀疏 QSA 的 group 选择、tail 和长输入参考 logits 仍待对照。
+
+### QSA 稀疏路径验收清单
+
+- [x] 官方选择函数：递增组分数下，2056 个 token 选择位置 8..2055，2057 个 token 额外保留尾部位置 2056。
+- [x] SM75 选择内核：`test_over_budget_complete_group_indices` 串联 top-k、组展开和物理 KV 映射，两种长度均逐项匹配完整组位置 8..2055。
+- [x] 已有参考、CUDA indexer、tail 和缓存生命周期测试复跑：五个测试文件共 118 passed，另跑上述新增两例 2 passed。两次 safe_run 均无新增 Xid。
+- [x] 稀疏 attention 输出：`sparse_softmax_attention` CUDA 内核（`components/shifter-runtime/tests/test_qsa_sparse_attention_cuda.py`，5 passed，无新增 Xid）在 BF16 K / FP16 V 下逐项匹配 exact softmax 参考输出，涵盖 `length=2057`（含尾部 `2056`）与 `-1` 填充、被排除槽位写入 BF16 NaN `0x7FC0` 不变性及多 batch 混合长度。
+- [x] 公共 TextRun：`TextRun::attention` 已接入真实 `index_qk_proj`、`PagedKeyCache`（`indexer_kv`）、`qsa_rope_tables`/`qsa_query_norm_rope`/`qsa_indexer_update_kv`/`qsa_indexer_select` 与 `sparse_softmax_attention`，并通过 `PreparedRecipe.enable_qsa_trace` / `take_qsa_trace` 在 prefill 与缓存 decode 采集 10 个 full-attention 层的实际选择（带与不带 trace 开关 logits `max_diff=0.0`，`graphs=True` 连续 3 次重复 `max_diff=0.0`）。
+- [x] 完整 40 层：使用 `[16,478,220,16,283,220,17,13] * 257`（2056 token，512 分块 prefill）加 4 步缓存 decode（pos `2056..2059`，验证尾部 `[2056]`→`[2056,2057,2058]`→组提交清空）对照 HuggingFace FP32（`Qwen4MoeTextModel` eager）：5 步 10/10 层 tail 全精确匹配，top-512 group 最小 Jaccard `0.9883..0.9922`；prefill 末位（pos 2055）`cos=0.973690`、`KL(ref||nat)=0.000147`、双方 top-5 同为 `[16, 271, 220, 198, 17]`；decode_1..4（pos `2056..2059`）`cos=0.962592..0.985909`、`KL(ref||nat)=0.000031..0.000299`、各步 top-1 全一致（`478, 220, 16, 283`），`safe_run` 无新增 Xid。
+
+## 2026-12-09 PERF-03 SM75 小 M BF16 分派
+
+MTP 40 层窗口的 `M=2` 断崖已定位并修复，详见
+[PERF-03-SMALL-M.md](REPORTS/PERF-03-SMALL-M.md)。
+
+- 根因：SM75 无 BF16 Tensor Core，`M>=2` 落到无 split-K 的
+  `magma_sgemmEx_kernel`。HC `256×8192`/`4×8192` 与 TP2 分片的
+  `4096×2048`/`256×2048` 只启动 1–64 个 CTA，窗口内占用 95.3%。
+- 修复：`T<=8` 的 HC 三个形状与 2048 宽投影（TP1 + TP2 分片）改用
+  weight-reuse SIMT；`T<=4` 用 4-token batch，`T=5..8` 用 8-token batch；
+  HC block inject 直接写 FP32；HC `T>8` 用 sliced-K MMA。其余形状 `T>8`
+  保持原 cuBLAS 路径。
+- 端到端（40 层、TP2 eager、prefill 16、no-head，CUDA event 中位数）：
+  `M=1/2/3/4/8` 由 13.70/125.51/128.83/132.29/136.85 ms 降到
+  11.11/12.00/13.40/14.95/20.29 ms。窗口内 `magma_sgemmEx_kernel`
+  从 119.44 ms（95.3%）降到 0。
+- 验证：13 形状 × T=1/2/7/8 的精确 BF16 oracle 52 passed；HC/PLE（含 T=129 MMA 路径）、
+  QSA、indexer 共 88 passed；MTP k=2 TP1 eager + TP2 graph 2 passed。全部经
+  `tools/safe_run.sh`，Xid 均为 `203 → 203`。
+- MTP 端到端（40 层 TP2 graph，context 256，24 token，3 轮中位数）：`k=1`
+  Count/Sky 从 24.22/30.86 提升到 58.00/64.05 tok/s，`k=2` 从 21.38/26.68
+  到 49.79/51.27，`k=5` 从 14.08/17.19 到 29.44/30.98。关闭 MTP 基线
+  64.53/79.88；`k=1` 基本持平，`k=2` 为基线的 64%–77%。详见
+  [PERF-03-MTP-THROUGHPUT.md](REPORTS/PERF-03-MTP-THROUGHPUT.md)。
+- 剩余：`T>8` 非 HC 形状仍走 cuBLAS，`prefill 16` 的 MAGMA 不在本任务范围；
+  窗口剩余成本为 TP2 `p2p_sync` 与 MoE 小 M 路径。
+
+## 2026-12-09 PERF-04 MTP 单窗口 Verify
+
+整窗 verify 与 4 层 logits 差异诊断详见
+[PERF-04-MTP-WINDOW-VERIFY.md](REPORTS/PERF-04-MTP-WINDOW-VERIFY.md)。
+
+- 诊断：4 层窗口 `0.03125–0.046875` 差异不是跨 token 污染；替换后续 token
+  时 row0/1 不变、row2 才变；逐层残差只有 1–2 ULP。整窗 verify 与普通
+  width-3 target pass 逐元素相等；width-3 与逐 token decode 的差异来自
+  BF16 reduction order，40 层可因 MoE 路由翻转放大到约 0.8 logits。
+- 实现：`verify_qwen4_batch` 一次 `execute_rectangular` 跑 `M=depth+1`；
+  部分接受时恢复 `verification_image`，按接受前缀 fold GDN、extract PLE、
+  重放 QSA records、history/conditioning scatter；取消时恢复镜像。新增
+  4L 与 40L TP2 的 `Layers3Heads16`/`Layers30Heads16` replay fold geometry，
+  record 校验支持 `qk8/value16`；`ple_verify_records` 在 prepare 立即分配，
+  避免 CUDA Graph 捕获中的 `cudaMalloc`。
+- 验证：4L TP1+TP2 `2 passed`（29.25 s），40L TP2 `1 passed`（49.8 s）；
+  逐元素探针通过；Xid 均为 `203 -> 203`。
+- 性能：40L TP2 k=2 target 从逐行约 35.5–38.3 ms 降到约 19.5 ms；
+  24-token `k=1/2/5` 为 60.73/78.74、63.33/73.75、52.44/46.34 tok/s
+  （PERF-03 逐行为 58.00/64.05、49.79/51.27、29.44/30.98），关闭 MTP
+  基线 64.50/78.01；64-token `k=2` 73.97/74.05，与关闭 MTP 的
+  73.18/77.28 基本持平。
+- MTP MoE 在 TP2 下按专家切分（EP2，每 rank 128/256），但 4L draft 的
+  TP1/TP2 耗时基本相同，延迟收益接近零；切分主要用于 40L 显存，详见
+  [PERF-05-MTP-MOE-SPLIT.md](REPORTS/PERF-05-MTP-MOE-SPLIT.md)。
+- 边界：整窗 target 对齐普通 rectangular target pass，不承诺与逐 token
+  decode 逐元素相等；未覆盖长上下文、并发 batch、不同采样参数。

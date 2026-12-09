@@ -126,7 +126,7 @@ public:
         return out;
     }
 
-    BlockParameters block(const BlockWeights& w) const {
+    BlockParameters block(const BlockWeights& w, std::size_t layer_index) const {
         BlockParameters out;
         if (w.input_norm.index != std::numeric_limits<std::size_t>::max())
             out.input_norm = tensor(w.input_norm);
@@ -145,25 +145,9 @@ public:
                                             tensor(a->key_norm), linear(a->output)};
             if (profile_.config.text.indexer) {
                 auto& attention = std::get<AttentionParameters>(out.mixer);
-                const auto& uses = model_.definition().uses(a->index_qk_proj);
-                const auto expected_input = "text/layers/" +
-                                            std::to_string(a->index_qk_proj.index) +
-                                            "/mixer_input";
-                bool matched = false;
-                for (std::size_t use = 0; use < uses.size(); ++use) {
-                    if (uses[use].input == expected_input) {
-                        attention.index_qk_proj =
-                            linear(WeightUseId{a->index_qk_proj, use});
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched) {
-                    throw std::invalid_argument(
-                        "index_qk_proj has no mixer_input model use");
-                }
-                attention.index_q_norm  = tensor(a->index_q_norm);
-                attention.index_k_norm  = tensor(a->index_k_norm);
+                bind_indexer(a->index_qk_proj, a->index_q_norm, a->index_k_norm,
+                             "text/layers/" + std::to_string(layer_index) + "/mixer_input",
+                             attention.index_qk_proj, attention.index_q_norm, attention.index_k_norm);
             }
             out.projection_prefetch =
                 prefetch(std::get<AttentionParameters>(out.mixer).projection, a->query);
@@ -218,17 +202,46 @@ public:
         return {weight.qdata, static_cast<std::size_t>(row_bytes * weight.n)};
     }
 
+    void bind_indexer(WeightId proj_id, WeightId q_norm_id, WeightId k_norm_id,
+                      const std::string& expected_input,
+                      std::optional<LinearParameters>& out_proj, Tensor& out_q_norm,
+                      Tensor& out_k_norm) const {
+        const auto& uses = model_.definition().uses(proj_id);
+        for (std::size_t use = 0; use < uses.size(); ++use) {
+            if (uses[use].input == expected_input) {
+                out_proj   = linear(WeightUseId{proj_id, use});
+                out_q_norm = tensor(q_norm_id);
+                out_k_norm = tensor(k_norm_id);
+                return;
+            }
+        }
+        throw std::invalid_argument("index_qk_proj has no mixer_input model use");
+    }
+
     MtpParameters mtp(const MtpWeights& w, int proposal_columns) const {
         const auto& a = std::get<AttentionWeights>(w.layer.mixer);
         const std::array inputs{model_.input(a.query), model_.input(a.key), model_.input(a.gate),
                                 model_.input(a.value)};
         MtpParameters out;
-        out.input_projection       = linear(w.input_projection);
-        out.embedding_norm         = tensor(w.embedding_norm);
-        out.hidden_norm            = tensor(w.hidden_norm);
-        out.input_norm             = tensor(w.layer.input_norm);
-        out.post_attention_norm    = tensor(w.layer.post_attention_norm);
-        out.final_norm             = tensor(w.final_norm);
+        if (w.hyper_connection_mixer) {
+            out.e_proj                 = linear(w.e_proj);
+            out.h_proj                 = linear(w.h_proj);
+            out.hyper_connection_mixer = hyper_connection(*w.hyper_connection_mixer);
+            out.attn_hyper_connection  = hyper_connection(*w.layer.attn_hyper_connection);
+            out.mlp_hyper_connection   = hyper_connection(*w.layer.mlp_hyper_connection);
+        } else {
+            out.input_projection    = linear(w.input_projection);
+            out.input_norm          = tensor(w.layer.input_norm);
+            out.post_attention_norm = tensor(w.layer.post_attention_norm);
+            out.final_norm          = tensor(w.final_norm);
+        }
+        out.embedding_norm = tensor(w.embedding_norm);
+        out.hidden_norm    = tensor(w.hidden_norm);
+        if (profile_.config.text.indexer) {
+            bind_indexer(a.index_qk_proj, a.index_q_norm, a.index_k_norm,
+                         "mtp/layers/0/mixer_input", out.index_qk_proj, out.index_q_norm,
+                         out.index_k_norm);
+        }
         out.projection.packed      = ops::prepare_linear_weight(inputs);
         out.projection.output_rows = {
             dimension(inputs[0].weight.shape[0]), dimension(inputs[1].weight.shape[0]),
@@ -326,7 +339,7 @@ Parameters::Parameters(const ModelShard& source, std::shared_ptr<const ModelProf
     text.layers.reserve(w.text.layers.size());
     for (std::size_t i = 0; i < w.text.layers.size(); ++i) {
         text.layers.push_back(with_context("text/layers/" + std::to_string(i),
-                                           [&] { return prepare.block(w.text.layers[i]); }));
+                                           [&] { return prepare.block(w.text.layers[i], i); }));
     }
     if (w.mtp) {
         mtp = with_context("mtp", [&] {

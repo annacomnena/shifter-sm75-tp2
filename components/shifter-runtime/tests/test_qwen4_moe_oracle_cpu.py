@@ -44,8 +44,14 @@ def _fixture_paths() -> tuple[Path, str]:
         prefix + ".1",
         prefix + ".complete.0",
         prefix + ".complete.1",
+        prefix + ".complete.sum.0",
+        prefix + ".complete.sum.1",
         output_root.format(tokens=1, mode="a8") + ".0",
         output_root.format(tokens=1, mode="a8") + ".1",
+        output_root.format(tokens=1, mode="a8") + ".complete.0",
+        output_root.format(tokens=1, mode="a8") + ".complete.1",
+        output_root.format(tokens=1, mode="a8") + ".complete.sum.0",
+        output_root.format(tokens=1, mode="a8") + ".complete.sum.1",
     )
     missing = [path for path in required if not Path(path).is_file()]
     if missing:
@@ -172,18 +178,89 @@ def test_t1_a8_expert0_matches_at_fp32_noise(
     assert metric["relative_l2"] < 1e-6, metric
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "MOE-02 open defect: T1 A8 expert 1 has a verified CPU/GPU "
-        "relative-L2 mismatch"
-    ),
-)
-def test_t1_a8_expert1_matches_independent_oracle(
+def test_t1_a8_experts_match_independent_oracle(
     t1_report: dict[str, object],
 ) -> None:
-    metric = t1_report["cases"]["T1-a8"]["metrics"][".1"]
-    assert metric["relative_l2"] < 1e-5, (
-        "T1 A8 expert 1 CPU oracle mismatch remains unresolved",
-        metric,
+    case = t1_report["cases"]["T1-a8"]
+    for suffix in (".0", ".1", ".complete.0", ".complete.1",
+                   ".complete.sum.0", ".complete.sum.1"):
+        metric = case["metrics"][suffix]
+        assert metric["relative_l2"] < 1e-6, (suffix, metric)
+
+
+def test_cached_and_standalone_protected_quantization_are_distinct() -> None:
+    rng = np.random.default_rng(19)
+    values = rng.normal(0.0, 0.2, ORACLE.INTERMEDIATE).astype(np.float32)
+    columns = [406, 316, 434, 94, 10, 454, 453, 102, 323]
+    values[columns] = np.geomspace(20.0, 8.0, len(columns), dtype=np.float32)
+    scales = np.ones(ORACLE.INTERMEDIATE, dtype=np.float32)
+
+    cached = ORACLE.protected_activation_block(
+        values,
+        scales,
+        kernel_columns=ORACLE.INTERMEDIATE,
     )
+    standalone = ORACLE.standalone_activation(
+        values,
+        scales,
+        kernel_columns=ORACLE.INTERMEDIATE,
+    )
+
+    np.testing.assert_array_equal(cached.values, standalone.values)
+    assert int(cached.columns.size) <= 32
+    assert int(standalone.columns.size) <= 32
+    assert cached.scale != standalone.scale
+    np.testing.assert_array_equal(cached.columns, standalone.columns)
+
+
+def test_standalone_scale_matches_source_fp32_division() -> None:
+    values = np.zeros(ORACLE.HIDDEN, dtype=np.float32)
+    values[:9] = 20.0
+    values[100] = 2.0
+    scales = np.ones(ORACLE.HIDDEN, dtype=np.float32)
+
+    activation = ORACLE.standalone_activation(
+        values,
+        scales,
+        kernel_columns=ORACLE.HIDDEN,
+    )
+
+    expected_energy = np.float32(
+        np.float32(9.0) * np.float32(20.0) * np.float32(20.0)
+        + np.float32(2.0) * np.float32(2.0)
+    )
+    expected_threshold = np.float32(
+        np.float32(6.0)
+        * np.sqrt(np.float32(expected_energy / np.float32(ORACLE.HIDDEN)))
+    )
+    expected_scale = np.float32(np.float32(2.0) / np.float32(127.0))
+    assert activation.threshold == expected_threshold
+    assert activation.scale == expected_scale
+    assert int(activation.columns.size) == 9
+
+
+def test_standalone_quantization_keeps_forty_outliers_at_fixed_threshold() -> None:
+    values = np.zeros(ORACLE.HIDDEN, dtype=np.float32)
+    values[:40] = 1.0
+    scales = np.ones(ORACLE.HIDDEN, dtype=np.float32)
+
+    activation = ORACLE.standalone_activation(
+        values,
+        scales,
+        kernel_columns=ORACLE.HIDDEN,
+    )
+
+    expected_energy = np.float32(40.0)
+    expected_threshold = np.float32(
+        np.float32(6.0)
+        * np.sqrt(np.float32(expected_energy / np.float32(ORACLE.HIDDEN)))
+    )
+    assert activation.threshold == expected_threshold
+    assert int(activation.columns.size) == 40
+    np.testing.assert_array_equal(
+        activation.columns,
+        np.arange(40, dtype=np.int32),
+    )
+    np.testing.assert_array_equal(activation.codes, 0)
+    np.testing.assert_array_equal(activation.outliers, np.ones(40, dtype=np.float32))
+    assert activation.scale == np.float32(1e-30)

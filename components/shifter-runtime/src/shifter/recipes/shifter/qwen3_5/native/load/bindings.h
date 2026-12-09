@@ -21,9 +21,13 @@ namespace shifter_native::models::qwen3_5::loading {
 // Qwen4 stages: PLE is selected by a one-indexed config list, and that comparison is the
 // only place the two conventions meet. The MTP block passes the index it occupies so a
 // checkpoint with PLE on the speculative layer binds it the same way.
+[[nodiscard]] HyperConnectionWeights bind_hyper_connection(Bindings& bindings,
+                                                           const TextConfig& config,
+                                                           const std::string& prefix,
+                                                           bool injection);
 [[nodiscard]] BlockWeights bind_block(Bindings& bindings, const TextConfig& config,
                                       const std::string& prefix, MixerKind mixer,
-                                      std::uint32_t layer_index);
+                                      std::uint32_t layer_index, bool allow_ple = true);
 [[nodiscard]] TextWeights bind_text(Bindings& bindings, const TextConfig& config,
                                     const LoadOptions& options);
 

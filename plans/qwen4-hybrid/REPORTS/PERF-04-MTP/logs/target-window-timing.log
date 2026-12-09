@@ -1,0 +1,1581 @@
+===[ Qwen4 40L timing whole-window ]===
+xid baseline: 203 rows (marker 2026-12-09T12:19:05.159946394)
+gpu before:
+    0, 904 MiB, 22528 MiB, 51, 11 %, P2
+    1, 58 MiB, 22528 MiB, 48, 11 %, P8
+after prefill frontiers [16] timings {'commit_seconds': 0.0, 'draft_seconds': 0.0, 'target_seconds': 0.5698617553710937}
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] ok
+[commit] history
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[commit] scatter
+[qsa] ok
+[commit] history
+[commit] scatter
+round 0 ids [200, 57487, 50382] greedy [220, 12620, 119] acc 0 count 1 draft_ms 33.617759704589844 target_ms 54.39619064331058 commit_ms 1.0843199491500854 frontier 17
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] ple_records tensor bytes=49152 span=49152
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 1 ids [220, 220, 220] greedy [220, 16, 17] acc 1 count 2 draft_ms 5.479360103607181 target_ms 24.868640899658235 commit_ms 1.0144000053405762 frontier 19
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple ok
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] update
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 2 ids [16, 19, 24] greedy [19, 16, 17] acc 1 count 2 draft_ms 4.681983947753904 target_ms 24.700927734375043 commit_ms 1.3456319570541382 frontier 21
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] update
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 3 ids [16, 19, 24] greedy [19, 735, 735] acc 1 count 2 draft_ms 5.4871678352355975 target_ms 21.81695938110351 commit_ms 1.2952640056610107 frontier 23
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] ple
+[commit] fold
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] ok
+[qsa] loop layer=24
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 4 ids [735, 220, 17] greedy [220, 23, 17] acc 1 count 2 draft_ms 4.960000038146971 target_ms 20.45721626281738 commit_ms 1.4384640455245976 frontier 25
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 5 ids [23, 57487, 135] greedy [24, 27284, 228] acc 0 count 1 draft_ms 5.2881917953491175 target_ms 19.70550346374511 commit_ms 1.0302720069885256 frontier 26
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] fold
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=16
+[qsa] update
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] update
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] ok
+[commit] history
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 6 ids [24, 25, 57487] greedy [25, 33898, 12620] acc 1 count 2 draft_ms 4.770207881927488 target_ms 19.540927886962933 commit_ms 1.1169600486755378 frontier 28
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] row=0 count=1 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] fold
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=1 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] ok
+[commit] history
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 7 ids [33898, 26, 33898] greedy [2110, 30, 2110] acc 0 count 1 draft_ms 5.154335975646976 target_ms 19.492223739624002 commit_ms 0.915296018123627 frontier 29
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] update
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 8 ids [2110, 30, 220] greedy [30, 31, 554] acc 1 count 2 draft_ms 4.499616146087654 target_ms 19.57667160034182 commit_ms 1.1820479631423944 frontier 31
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] row=0 count=2 valid=3 width=3 qsa=61440 ple=49152 wide=8192
+[commit] fold
+[commit] fold
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[commit] ple
+[commit] ple_records tensor bytes=49152 span=49152
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[commit] ple ok
+[commit] qsa block start count=2 valid=3 indexer=1
+[qsa] loop layer=0
+[qsa] loop layer=1
+[qsa] loop layer=2
+[qsa] loop layer=3
+[qsa] layer=3 compact=0 base=0 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=4
+[qsa] loop layer=5
+[qsa] loop layer=6
+[qsa] loop layer=7
+[qsa] layer=7 compact=1 base=1536 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=8
+[qsa] loop layer=9
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] loop layer=10
+[qsa] loop layer=11
+[qsa] layer=11 compact=2 base=3072 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=12
+[qsa] loop layer=13
+[qsa] loop layer=14
+[qsa] loop layer=15
+[qsa] layer=15 compact=3 base=4608 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=16
+[qsa] loop layer=17
+[qsa] loop layer=18
+[qsa] loop layer=19
+[qsa] layer=19 compact=4 base=6144 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=20
+[qsa] loop layer=21
+[qsa] loop layer=22
+[qsa] loop layer=23
+[qsa] ok
+[qsa] loop layer=28
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] layer=23 compact=5 base=7680 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=24
+[qsa] loop layer=25
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] loop layer=26
+[qsa] loop layer=27
+[qsa] layer=27 compact=6 base=9216 head=128 rot=64 width=3
+[qsa] update
+[qsa] update
+[qsa] ok
+[qsa] loop layer=28
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=29
+[qsa] loop layer=30
+[qsa] loop layer=31
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] layer=31 compact=7 base=10752 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[qsa] ok
+[qsa] loop layer=32
+[qsa] loop layer=33
+[qsa] loop layer=34
+[qsa] loop layer=35
+[qsa] layer=35 compact=8 base=12288 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[qsa] loop layer=36
+[qsa] loop layer=37
+[qsa] loop layer=38
+[qsa] loop layer=39
+[qsa] layer=39 compact=9 base=13824 head=128 rot=64 width=3
+[qsa] update
+[qsa] ok
+[commit] history
+[commit] scatter
+[commit] scatter
+round 9 ids [31, 1803, 36] greedy [1803, 6281, 11660] acc 1 count 2 draft_ms 4.838943958282465 target_ms 19.53359985351566 commit_ms 1.1693760156631476 frontier 33
+gpu after:
+    0, 903 MiB, 22528 MiB, 51, 6 %, P2
+    1, 58 MiB, 22528 MiB, 49, 1 %, P5
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

@@ -40,6 +40,8 @@ struct ResourceReservation {
 
 inline constexpr runtime::KvPoolId kTextKvPool{0};
 inline constexpr runtime::KvPoolId kBackendKvPool{1};
+inline constexpr runtime::KvPoolId kIndexerKvPool{2};
+inline constexpr runtime::KvPoolId kMtpIndexerKvPool{3};
 inline constexpr std::uint32_t kPrefillChunkAlignment     = 128;
 inline constexpr std::uint32_t kMtpDecodeMaximumDrafts    = 5;
 inline constexpr std::uint32_t kMtpDecodeMaximumWidth     = kMtpDecodeMaximumDrafts + 1;

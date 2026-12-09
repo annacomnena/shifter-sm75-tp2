@@ -8,6 +8,7 @@
 #include "shifter/recipes/shared/native/common/qwen/recovery_store.h"
 #include "shifter/recipes/shared/native/common/qwen/vision/control.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <memory>
@@ -173,10 +174,22 @@ struct CheckpointState {
         return continuation().metadata.backend_kv_valid;
     }
 
-    [[nodiscard]] const context::HistoryPrefix& text_prefix() const { return snapshot.prefix(0); }
+    [[nodiscard]] const context::HistoryPrefix& text_prefix() const {
+        const auto* prefix = snapshot.prefix_for_pool(kTextKvPool.index);
+        if (prefix == nullptr) throw std::logic_error("checkpoint has no text KV prefix");
+        return *prefix;
+    }
 
     [[nodiscard]] const context::HistoryPrefix* backend_prefix() const {
-        return snapshot.prefixes().size() == 2 ? &snapshot.prefix(1) : nullptr;
+        return snapshot.prefix_for_pool(kBackendKvPool.index);
+    }
+
+    [[nodiscard]] const context::HistoryPrefix* indexer_prefix() const {
+        return snapshot.prefix_for_pool(kIndexerKvPool.index);
+    }
+
+    [[nodiscard]] const context::HistoryPrefix* mtp_indexer_prefix() const {
+        return snapshot.prefix_for_pool(kMtpIndexerKvPool.index);
     }
 
     [[nodiscard]] KVHistoryView history() const {

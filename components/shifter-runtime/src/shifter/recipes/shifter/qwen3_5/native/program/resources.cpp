@@ -76,6 +76,12 @@ std::vector<RecordSpec> ResourceLayout::context_records() const {
                           : dflash && dflash->full ? &*dflash->full
                                                    : nullptr;
     if (backend) records.push_back({backend->pages.page_bytes, backend->pages.alignment});
+    if (decoder.indexer_kv)
+        records.push_back({decoder.indexer_kv->pages.page_bytes,
+                           decoder.indexer_kv->pages.alignment});
+    if (decoder.mtp_indexer_kv)
+        records.push_back({decoder.mtp_indexer_kv->pages.page_bytes,
+                           decoder.mtp_indexer_kv->pages.alignment});
     return records;
 }
 
@@ -90,6 +96,7 @@ std::size_t ResourceLayout::pinned_bytes() const {
     };
     auto mapping = mapping_bytes(decoder.text_kv);
     if (decoder.indexer_kv) mapping += key_mapping_bytes(*decoder.indexer_kv);
+    if (decoder.mtp_indexer_kv) mapping += key_mapping_bytes(*decoder.mtp_indexer_kv);
     if (decoder.mtp_kv) mapping += mapping_bytes(*decoder.mtp_kv);
     if (dflash && dflash->full) mapping += mapping_bytes(*dflash->full);
     const auto counts = token_counts ? std::size_t(frame.spec.public_tokens) *

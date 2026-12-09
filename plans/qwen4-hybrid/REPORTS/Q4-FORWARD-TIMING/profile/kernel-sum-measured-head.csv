@@ -1,0 +1,5 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+81.7,1232096,1,1232096.0,1232096.0,1232096,1232096,0.0,"void magma_sgemmEx_kernel<float, __nv_bfloat16, __nv_bfloat16, (bool)1, (bool)0, (int)6, (int)4, (int)6, (int)3, (int)4>(int, int, int, BatchedTensor, int, BatchedTensor, int, BatchedTensor, int, BatchedTensor, int, int, int, const T1 *, const T1 *, T1, T1, int, cublasLtEpilogue_t, int, const void *, long)"
+8.5,127507,1,127507.0,127507.0,127507,127507,0.0,"void shifter_native::ops::<unnamed>::hc_grouped_offset_rmsnorm_kernel<(int)256>(const __nv_bfloat16 *, const __nv_bfloat16 *, __nv_bfloat16 *, int, int, float)"
+5.4,81847,1,81847.0,81847.0,81847,81847,0.0,"shifter_native::ops::<unnamed>::hc_expand_vec8_kernel(const uint4 *, uint4 *, long, int, int)"
+4.4,66393,1,66393.0,66393.0,66393,66393,0.0,"shifter_native::ops::detail::embedding::embed_gather_dense_kernel(const int *, const __nv_bfloat16 *, __nv_bfloat16 *, int, int)"

@@ -159,7 +159,7 @@ PleWeights bind_ple(Bindings& b, const TextConfig& config, const std::string& p,
 inline constexpr std::uint32_t kPleEmbeddingShards = 128;
 
 BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string& p,
-                        MixerKind mixer, std::uint32_t layer_index) {
+                        MixerKind mixer, std::uint32_t layer_index, bool allow_ple) {
     BlockWeights out;
     if (!config.hyper_connection) {
         out.input_norm          = b.direct(p + "input_norm", {config.hidden_size});
@@ -178,7 +178,7 @@ BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string
     // PLE is one-indexed in the config and zero-indexed in the layer array; that single
     // conversion happens here so the comparison below is the only place the two
     // conventions meet.
-    if (config.ple) {
+    if (allow_ple && config.ple) {
         for (const auto id : config.ple->layer_ids) {
             if (id - 1 == layer_index) {
                 out.ple = bind_ple(b, config, p, kPleEmbeddingShards);

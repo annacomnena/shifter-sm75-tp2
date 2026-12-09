@@ -230,6 +230,16 @@ def test_expand_groups_handles_the_real_budget(probe):
     np.testing.assert_array_equal(got, np.arange(2048, dtype=np.int32))
 
 
+@pytest.mark.parametrize('length', [2056, 2057])
+def test_over_budget_complete_group_indices(probe, length):
+    scores = np.arange(length // 4, dtype=np.float32)[None, :]
+    selected_groups = probe.topk(scores, 512)[0]
+    ranks = probe.expand_groups(selected_groups, 2048, 4)
+    physical = probe.ranks_to_kv(ranks, np.arange(length + 1, dtype=np.int32))
+    # The pending decode tail has its own path. Neither boundary adds a complete group.
+    np.testing.assert_array_equal(np.sort(physical), np.arange(8, 2056))
+
+
 def test_ranks_to_kv_consumes_expanded_ranks(probe):
     """The two kernels compose: expand then search lands the expanded positions."""
     cumulative = np.array([0] + list(range(1, 2049)), dtype=np.int32)

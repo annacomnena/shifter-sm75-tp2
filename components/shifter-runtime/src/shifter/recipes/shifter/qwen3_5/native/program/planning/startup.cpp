@@ -66,12 +66,13 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
         .kv_storage            = plan.kv_storage,
         .enable_mtp            = plan.features.mtp(),
         .kv_table_rows         = static_cast<std::int32_t>(plan.max_concurrency),
-        .indexer_layers        = config.indexer ? config.full_attention_layers : 0,
+        .indexer_layers        = config.indexer ? config.full_attention_layers : 0U,
         .indexer_compress_ratio =
             config.indexer ? config.indexer->compress_ratio : 0,
         .indexer_head_dim =
             config.indexer ? dimension(config.indexer->head_dim) : 0,
     };
+    spec.decoder.mtp_indexer_layers = config.indexer && plan.features.mtp() ? 1U : 0U;
     spec.state_images = {
         .linear =
             {
@@ -83,7 +84,8 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
                 .key_head_dim   = config.gdn ? dimension(config.gdn->linear_key_head_dim) : 0,
                 .conv_dtype     = DType::BF16,
             },
-        .hidden = dimension(config.hidden_size),
+        .hidden = dimension(config.hidden_size *
+                            (config.hyper_connection ? config.hyper_connection->count : 1U)),
     };
     if (config.ple) {
         const auto streams = config.hyper_connection ? config.hyper_connection->count : 1U;
@@ -95,12 +97,16 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
     }
     if (config.indexer) {
         spec.state_images.indexer_tail = IndexerTailStateSpec{
-            .layers = config.full_attention_layers,
+            .layers = spec.decoder.indexer_layers,
             .max_concurrency = plan.max_concurrency,
             .head_dim = dimension(config.indexer->head_dim),
             .compress_ratio = dimension(config.indexer->compress_ratio),
             .rotary_dim = dimension(config.rope_parameters->rotary_dim),
         };
+        if (spec.decoder.mtp_indexer_layers) {
+            spec.state_images.mtp_indexer_tail = spec.state_images.indexer_tail;
+            spec.state_images.mtp_indexer_tail->layers = spec.decoder.mtp_indexer_layers;
+        }
     }
     if (plan.speculative_backend != SpeculativeBackend::None) {
         spec.replay_records = GdnReplayRecordSpec{
@@ -132,6 +138,7 @@ ResourceLayout persistent_layout(const SequencePlanImpl& plan) {
     }
     spec.frame = {
         .hidden              = dimension(config.hidden_size),
+        .conditioning_hidden = spec.state_images.hidden,
         .output_rows         = dimension(config.vocab_size),
         .public_tokens       = dimension(profile.public_tokens),
         .prefill_chunk       = std::min(plan.prefill_chunk, plan.capacity),
@@ -236,6 +243,29 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
                     scratch(layout, execution::attention_projection_workspace_bytes(*attention,
                                                                                     first, last));
                     (void)workspace::text_attention_results(layout, config, last);
+                    if (config.indexer) {
+                        const auto& idx        = *config.indexer;
+                        const auto hidden      = dimension(config.hidden_size);
+                        const auto qk_rows     = dimension((idx.num_heads + idx.num_kv_heads) * idx.head_dim);
+                        const auto q_rows      = dimension(idx.num_heads * idx.head_dim);
+                        const auto k_dim       = dimension(idx.head_dim);
+                        const auto rotary_dim  = dimension(config.rope_parameters->rotary_dim);
+                        const auto k_sel       = dimension(idx.visible_width());
+                        const auto max_groups  = dimension(
+                            (envelope.max_visible_keys + idx.compress_ratio - 1) / idx.compress_ratio);
+                        matrix(layout, DType::BF16, qk_rows, last);
+                        matrix(layout, DType::BF16, 2 * rotary_dim, last);
+                        matrix(layout, DType::BF16, q_rows, last);
+                        matrix(layout, DType::BF16, k_dim, last);
+                        matrix(layout, DType::I32, 1, batch_size);
+                        matrix(layout, DType::I32, k_sel, last);
+                        matrix(layout, DType::FP32, max_groups, last);
+                        (void)layout.alloc_bytes(std::size_t(max_groups) * last);
+                        matrix(layout, DType::I64, 1, 1);
+                        matrix(layout, DType::I64, 1, 1);
+                        linear_scratch(layout, {QType::BF16, qk_rows, hidden, ops::LinearPolicy::A16Only},
+                                       first, last);
+                    }
                     scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
                                         {dimension(config.attention->head_dim),
                                          dimension(config.attention->num_attention_heads),
@@ -360,9 +390,19 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
         const auto mtp_stem = [&](WorkspaceLayoutBuilder& layout, std::int32_t first,
                                   std::int32_t last) {
             (void)workspace::mtp_stem(layout, config, last, true);
-            linear_scratch(layout, profile.mtp->input_projection, first, last);
+            if (profile.mtp->input_projection) {
+                linear_scratch(layout, *profile.mtp->input_projection, first, last);
+            } else {
+                if (profile.mtp->e_proj) linear_scratch(layout, *profile.mtp->e_proj, first, last);
+                if (profile.mtp->h_proj) linear_scratch(layout, *profile.mtp->h_proj, first, last);
+            }
         };
         const auto mtp_history = [&](std::int32_t first, std::int32_t last) {
+            if (config.indexer) {
+                return execution::mtp_qwen4_workspace_bytes(
+                    profile, text_envelope, {plan.capacity}, 1, first, last,
+                    plan.multiprocessor_count, true);
+            }
             WorkspaceLayoutBuilder layout;
             mtp_stem(layout, first, last);
             const auto key_width = dimension(config.attention->key_width());
@@ -374,6 +414,11 @@ WorkspaceSpec build_workspace_plan(const SequencePlanImpl& plan) {
             return finish(layout);
         };
         const auto mtp_draft = [&](std::int32_t batch) {
+            if (config.indexer) {
+                return execution::mtp_qwen4_workspace_bytes(
+                    profile, text_envelope, {plan.capacity}, batch, batch, batch,
+                    plan.multiprocessor_count, false);
+            }
             WorkspaceLayoutBuilder layout;
             mtp_stem(layout, batch, batch);
             (void)workspace::mtp_attention_projection(layout, config, batch);

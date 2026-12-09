@@ -60,3 +60,57 @@ def test_superseded_checkpoints_are_rejected_before_tensor_loading(tmp_path, sch
     path.write_bytes(envelope([('shifter.schema', schema)]))
     with pytest.raises(ValueError, match='unsupported Shifter artifact schema'):
         reader_for(path)
+
+
+def test_native_shiftr_inspect_and_resolve(tmp_path):
+    from shifter.recipes.contracts import RecipeContext
+    from shifter.recipes.resolution import resolve_recipe
+    from shifter.weights.adapters.native_artifact.schema import ResourceSpec, TensorSpec
+    from shifter.weights.adapters.native_artifact.writer import ArtifactWriter
+    from shifter.weights.inspection import inspect_artifact
+
+    path = tmp_path / 'qwen4.shiftr'
+    specs = [
+        ResourceSpec(id='text.resource.tokenizer.json', bytes=12, encoding='raw_bytes_v1'),
+        TensorSpec(id='blk.0.attn.weight', shape=(128, 512), format='pq_int4_g8_a1s1_bf16', layout='pq_channel_m128_v1'),
+        TensorSpec(id='blk.0.norm.weight', shape=(64, 512), format='bf16', layout='contiguous_le_v1'),
+    ]
+    components = {
+        'text': {
+            'target': 'text',
+            'config': {
+                'model_type': 'qwen4_moe_text',
+                'architectures': ['Qwen4MoeForCausalLM'],
+                'max_position_embeddings': 32768,
+                'vocab_size': 248320,
+                'hidden_size': 2048,
+            },
+            'resources': {'tokenizer.json': 'text.resource.tokenizer.json'},
+        }
+    }
+    metadata = {'architecture': 'qwen4_moe', 'artifact_format': 'shifter', 'name': 'demo-qwen4'}
+    with ArtifactWriter(path, specs, components=components, bindings={}, metadata=metadata) as writer:
+        for obj in writer.objects:
+            data = b'{"vocab":[]}' if obj.id == 'text.resource.tokenizer.json' else b'\x00' * obj.bytes
+            writer.write_object(obj.id, data)
+        writer.finish()
+
+    artifact = inspect_artifact(path)
+    assert artifact.architecture == 'qwen4_moe'
+    assert artifact.metadata['artifact_format'] == 'shifter'
+    assert artifact.metadata['contract']['format_version'] == 'native-v3'
+    assert 'protected-a8' in artifact.metadata['contract']['required_features']
+
+    reader = reader_for(path)
+    try:
+        assert reader.read('text.resource.tokenizer.json') == b'{"vocab":[]}'
+    finally:
+        reader.close()
+
+    plan = resolve_recipe(RecipeContext(artifact, {'tensor_parallel': 2, 'devices': [0, 1]}, tmp_path))
+    assert plan.recipe_id == 'shifter/qwen4_moe/cuda'
+    assert plan.configuration['kv_dtype'] == 'bf16'
+    assert plan.configuration['batch_size'] == 512
+    assert plan.configuration['tensor_parallel'] == 2
+    assert plan.configuration['devices'] == [0, 1]
+    assert plan.configuration['protected_a8'] is True

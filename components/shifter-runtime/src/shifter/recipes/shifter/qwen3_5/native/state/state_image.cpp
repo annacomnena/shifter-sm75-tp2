@@ -1,8 +1,22 @@
 #include "shifter/recipes/shifter/qwen3_5/native/state/state_image.h"
 
+#include "shifter/recipes/types/cuda/native/core/transfer.h"
+
+#include <array>
 #include <stdexcept>
 
 namespace shifter_native::models::qwen3_5 {
+namespace {
+
+void require_indexer_geometry(const IndexerTailStateSpec& indexer) {
+    if (indexer.layers == 0 || indexer.max_concurrency == 0 ||
+        indexer.head_dim != 128 || indexer.compress_ratio != 4 ||
+        indexer.rotary_dim != 64) {
+        throw std::invalid_argument("Indexer StateImage geometry is invalid");
+    }
+}
+
+} // namespace
 
 StateImageDeviceLayout plan_state_image_layout(const StateImageSpec& spec) {
     StateImageBuilder builder;
@@ -21,11 +35,7 @@ StateImageDeviceLayout plan_state_image_layout(const StateImageSpec& spec) {
     }
     if (spec.indexer_tail) {
         const auto& indexer = *spec.indexer_tail;
-        if (indexer.layers == 0 || indexer.max_concurrency == 0 ||
-            indexer.head_dim != 128 || indexer.compress_ratio != 4 ||
-            indexer.rotary_dim != 64) {
-            throw std::invalid_argument("Indexer StateImage geometry is invalid");
-        }
+        require_indexer_geometry(indexer);
         // A partial group has at most three members after one group is committed.
         const std::int32_t tail_slots = indexer.compress_ratio - 1;
         layout.indexer_tail =
@@ -42,6 +52,23 @@ StateImageDeviceLayout plan_state_image_layout(const StateImageSpec& spec) {
         layout.indexer_committed_groups =
             builder.add(DType::I32, {1}, indexer.layers,
                         "Indexer committed groups");
+    }
+    if (spec.mtp_indexer_tail) {
+        const auto& indexer = *spec.mtp_indexer_tail;
+        require_indexer_geometry(indexer);
+        const std::int32_t tail_slots = indexer.compress_ratio - 1;
+        layout.mtp_indexer_tail =
+            builder.add(DType::BF16, {indexer.head_dim, tail_slots},
+                        indexer.layers, "MTP indexer incomplete groups");
+        layout.mtp_indexer_tail_rotation =
+            builder.add(DType::BF16, {2, indexer.rotary_dim, tail_slots},
+                        indexer.layers, "MTP indexer incomplete group rotation");
+        layout.mtp_indexer_tail_count =
+            builder.add(DType::I32, {1}, indexer.layers,
+                        "MTP indexer retained tail count");
+        layout.mtp_indexer_committed_groups =
+            builder.add(DType::I32, {1}, indexer.layers,
+                        "MTP indexer committed groups");
     }
     layout.images = builder.finish();
     return layout;
@@ -68,6 +95,18 @@ StateImageViews::StateImageViews(MemorySpan backing, const StateImageDeviceLayou
     }
     if (layout.indexer_committed_groups) {
         indexer_committed_groups_ = *layout.indexer_committed_groups;
+    }
+    if (layout.mtp_indexer_tail) {
+        mtp_indexer_tail_ = *layout.mtp_indexer_tail;
+    }
+    if (layout.mtp_indexer_tail_rotation) {
+        mtp_indexer_tail_rotation_ = *layout.mtp_indexer_tail_rotation;
+    }
+    if (layout.mtp_indexer_tail_count) {
+        mtp_indexer_tail_count_ = *layout.mtp_indexer_tail_count;
+    }
+    if (layout.mtp_indexer_committed_groups) {
+        mtp_indexer_committed_groups_ = *layout.mtp_indexer_committed_groups;
     }
 }
 
@@ -152,6 +191,89 @@ StateFieldView StateImageViews::indexer_committed_groups(std::uint32_t layer,
         throw std::logic_error("StateImage has no indexer group frontier");
     }
     return storage_.field(*indexer_committed_groups_, offsets, layer);
+}
+
+StateImageViews::IndexerSnapshot StateImageViews::mtp_indexer_snapshot() const {
+    if (!has_mtp_indexer_tail()) {
+        throw std::logic_error("StateImage has no MTP indexer state");
+    }
+    const auto region = [&](StateField field) {
+        return storage_.layout().fields.at(field.index).tensor.region;
+    };
+    return {region(*mtp_indexer_tail_), region(*mtp_indexer_tail_rotation_),
+            region(*mtp_indexer_tail_count_), region(*mtp_indexer_committed_groups_)};
+}
+
+StateFieldView StateImageViews::mtp_indexer_tail(const Tensor& offsets) const {
+    if (!mtp_indexer_tail_) { throw std::logic_error("StateImage has no MTP indexer tail"); }
+    return storage_.field(*mtp_indexer_tail_, offsets);
+}
+
+StateFieldView StateImageViews::mtp_indexer_tail_rotation(const Tensor& offsets) const {
+    if (!mtp_indexer_tail_rotation_) {
+        throw std::logic_error("StateImage has no MTP indexer tail rotation");
+    }
+    return storage_.field(*mtp_indexer_tail_rotation_, offsets);
+}
+
+StateFieldView StateImageViews::mtp_indexer_tail_count(const Tensor& offsets) const {
+    if (!mtp_indexer_tail_count_) {
+        throw std::logic_error("StateImage has no MTP indexer tail count");
+    }
+    return storage_.field(*mtp_indexer_tail_count_, offsets);
+}
+
+StateFieldView StateImageViews::mtp_indexer_committed_groups(const Tensor& offsets) const {
+    if (!mtp_indexer_committed_groups_) {
+        throw std::logic_error("StateImage has no MTP indexer group frontier");
+    }
+    return storage_.field(*mtp_indexer_committed_groups_, offsets);
+}
+
+std::size_t StateImageViews::mtp_indexer_snapshot_bytes() const {
+    const auto snapshot = mtp_indexer_snapshot();
+    return snapshot.tail.bytes + snapshot.rotation.bytes + snapshot.count.bytes +
+           snapshot.frontier.bytes;
+}
+
+void StateImageViews::capture_mtp_indexer(std::int64_t image_offset, MemorySpan destination,
+                                          CudaExecutionView execution) const {
+    const auto snapshot = mtp_indexer_snapshot();
+    if (destination.bytes != mtp_indexer_snapshot_bytes() ||
+        destination.device != execution.device()) {
+        throw std::invalid_argument("MTP indexer snapshot destination is invalid");
+    }
+    std::array regions{snapshot.tail, snapshot.rotation, snapshot.count, snapshot.frontier};
+    std::size_t cursor = 0;
+    for (const auto region : regions) {
+        if (cursor > destination.bytes || region.bytes > destination.bytes - cursor) {
+            throw std::invalid_argument("MTP indexer snapshot destination is too small");
+        }
+        copy_bytes_async(destination.subspan(cursor, region.bytes),
+                         region.bind(storage_.image(image_offset)),
+                         execution);
+        cursor += region.bytes;
+    }
+}
+
+void StateImageViews::restore_mtp_indexer(const IndexerSnapshot& snapshot,
+                                          std::int64_t image_offset, MemorySpan source,
+                                          CudaExecutionView execution) const {
+    if (source.bytes != mtp_indexer_snapshot_bytes() ||
+        source.device != execution.device()) {
+        throw std::invalid_argument("MTP indexer snapshot source is invalid");
+    }
+    std::array regions{snapshot.tail, snapshot.rotation, snapshot.count, snapshot.frontier};
+    std::size_t cursor = 0;
+    for (const auto region : regions) {
+        if (cursor > source.bytes || region.bytes > source.bytes - cursor) {
+            throw std::invalid_argument("MTP indexer snapshot source is too small");
+        }
+        copy_bytes_async(region.bind(storage_.image(image_offset)),
+                         source.subspan(cursor, region.bytes),
+                         execution);
+        cursor += region.bytes;
+    }
 }
 
 } // namespace shifter_native::models::qwen3_5

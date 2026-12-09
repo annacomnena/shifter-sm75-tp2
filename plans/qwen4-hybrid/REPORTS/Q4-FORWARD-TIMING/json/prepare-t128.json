@@ -1,0 +1,591 @@
+{
+  "schema": 1,
+  "scope": "Real Qwen4 four text-layer main forward; layer 3 uses dense causal attention surrogate; QSA/indexer execution is absent",
+  "scope_exclusions": {
+    "qsa_indexer_consumed": false,
+    "qsa_sparse_selection": false,
+    "mtp": false,
+    "cuda_graphs": false,
+    "full_qwen4_semantics": false,
+    "full_artifact_provenance": false
+  },
+  "run_mode": "prepare-only",
+  "artifact": {
+    "path": "/tmp/qwen4-4layer-test/qwen4_4l.repacked-ab.shiftr",
+    "entry_stem": "qwen4_4l.repacked-ab",
+    "file_bytes": 4342592000,
+    "artifact_id": "5404d9856db2425c82f4c1040b88fd90",
+    "architecture": "qwen4_moe",
+    "name": null,
+    "ple_source_dir": "/home/annacomnena/shifter-sm75/models/Qwen4-35B-A3B-FP8",
+    "files": [
+      {
+        "role": "entry",
+        "path": "/tmp/qwen4-4layer-test/qwen4_4l.repacked-ab.shiftr",
+        "file_bytes": 4342592000,
+        "header_magic": "5348494654520001",
+        "artifact_id": "5404d9856db2425c82f4c1040b88fd90",
+        "directory_json_bytes": 831456
+      }
+    ],
+    "directory_files": [
+      {
+        "path": null,
+        "payload_bytes": 4341760512
+      }
+    ],
+    "objects": 92,
+    "bindings": 3175,
+    "uses": 3139,
+    "resources": [
+      "text.resource.chat_template.jinja",
+      "text.resource.generation_config.json",
+      "text.resource.tokenizer.json",
+      "text.resource.tokenizer_config.json"
+    ],
+    "tokenizer_resource": "text.resource.tokenizer.json",
+    "tokenizer_objects": [
+      {
+        "id": "text.token_embedding",
+        "shape": [
+          248320,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1"
+      }
+    ],
+    "parse_seconds": 0.04110815899912268,
+    "sha256": null,
+    "hash_seconds": null
+  },
+  "mixer": {
+    "parents": {
+      "0": {
+        "object": "text.layers.0.gdn.qkv",
+        "shape": [
+          12288,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": [
+          {
+            "role": "text/layers/0/gdn/query",
+            "range": [
+              0,
+              4194304
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/0/gdn/key",
+            "range": [
+              4194304,
+              8388608
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/0/gdn/value",
+            "range": [
+              8388608,
+              16777216
+            ],
+            "elements": 8388608
+          },
+          {
+            "role": "text/layers/0/gdn/z",
+            "range": [
+              16777216,
+              25165824
+            ],
+            "elements": 8388608
+          }
+        ]
+      },
+      "1": {
+        "object": "text.layers.1.gdn.qkv",
+        "shape": [
+          12288,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": [
+          {
+            "role": "text/layers/1/gdn/query",
+            "range": [
+              0,
+              4194304
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/1/gdn/key",
+            "range": [
+              4194304,
+              8388608
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/1/gdn/value",
+            "range": [
+              8388608,
+              16777216
+            ],
+            "elements": 8388608
+          },
+          {
+            "role": "text/layers/1/gdn/z",
+            "range": [
+              16777216,
+              25165824
+            ],
+            "elements": 8388608
+          }
+        ]
+      },
+      "2": {
+        "object": "text.layers.2.gdn.qkv",
+        "shape": [
+          12288,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": [
+          {
+            "role": "text/layers/2/gdn/query",
+            "range": [
+              0,
+              4194304
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/2/gdn/key",
+            "range": [
+              4194304,
+              8388608
+            ],
+            "elements": 4194304
+          },
+          {
+            "role": "text/layers/2/gdn/value",
+            "range": [
+              8388608,
+              16777216
+            ],
+            "elements": 8388608
+          },
+          {
+            "role": "text/layers/2/gdn/z",
+            "range": [
+              16777216,
+              25165824
+            ],
+            "elements": 8388608
+          }
+        ]
+      },
+      "3": {
+        "object": "text.layers.3.attn.qkv",
+        "shape": [
+          9216,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": [
+          {
+            "role": "text/layers/3/attention/query",
+            "range": [
+              0,
+              8388608
+            ],
+            "elements": 8388608
+          },
+          {
+            "role": "text/layers/3/attention/key",
+            "range": [
+              8388608,
+              9437184
+            ],
+            "elements": 1048576
+          },
+          {
+            "role": "text/layers/3/attention/gate",
+            "range": [
+              9437184,
+              17825792
+            ],
+            "elements": 8388608
+          },
+          {
+            "role": "text/layers/3/attention/value",
+            "range": [
+              17825792,
+              18874368
+            ],
+            "elements": 1048576
+          }
+        ]
+      }
+    },
+    "gdn_controls": {
+      "0": {
+        "object": "text.layers.0.gdn.ab_control",
+        "shape": [
+          64,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": {
+          "text/layers/0/gdn/a_projection": [
+            0,
+            65536
+          ],
+          "text/layers/0/gdn/b_projection": [
+            65536,
+            131072
+          ]
+        }
+      },
+      "1": {
+        "object": "text.layers.1.gdn.ab_control",
+        "shape": [
+          64,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": {
+          "text/layers/1/gdn/a_projection": [
+            0,
+            65536
+          ],
+          "text/layers/1/gdn/b_projection": [
+            65536,
+            131072
+          ]
+        }
+      },
+      "2": {
+        "object": "text.layers.2.gdn.ab_control",
+        "shape": [
+          64,
+          2048
+        ],
+        "format": "bf16",
+        "layout": "contiguous_le_v1",
+        "roles": {
+          "text/layers/2/gdn/a_projection": [
+            0,
+            65536
+          ],
+          "text/layers/2/gdn/b_projection": [
+            65536,
+            131072
+          ]
+        }
+      }
+    },
+    "source_comparison": null
+  },
+  "tokens": {
+    "resource": "text.resource.tokenizer.json",
+    "resource_sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+    "vocabulary": 248077,
+    "prompt_sha256": "8d372388f6cb80ee102c1bcd5ac314c64834bf001adba35b9417be22fa077918",
+    "tokens": [
+      1919,
+      27502,
+      10633,
+      279,
+      1822,
+      1414,
+      4487,
+      314,
+      264,
+      2943,
+      45759,
+      24197,
+      3992,
+      1558,
+      13,
+      11116,
+      6000,
+      8240,
+      369,
+      264,
+      61911,
+      13094,
+      12,
+      51319,
+      2424,
+      11,
+      264,
+      2018,
+      61911,
+      13094,
+      12,
+      51319,
+      2424,
+      11,
+      264,
+      4688,
+      61911,
+      13094,
+      12,
+      51319,
+      2424,
+      440,
+      449,
+      307,
+      12,
+      1466,
+      33761,
+      4416,
+      11,
+      321,
+      264,
+      2400,
+      12,
+      51319,
+      2424,
+      13,
+      561,
+      3874,
+      22763,
+      383,
+      38226,
+      15135,
+      7465,
+      321,
+      53007,
+      7929,
+      883,
+      6599,
+      421,
+      279,
+      3955,
+      10993,
+      1752,
+      1503,
+      524,
+      19268,
+      13,
+      79091,
+      1204,
+      264,
+      24197,
+      3992,
+      1558,
+      31341,
+      61911,
+      13094,
+      6326,
+      321,
+      2400,
+      6326,
+      310,
+      1817,
+      1248,
+      36353,
+      28750,
+      13,
+      23024,
+      279,
+      12417,
+      314,
+      2136,
+      3817,
+      25936,
+      11,
+      24207,
+      29648,
+      1528,
+      11,
+      321,
+      4581,
+      54476,
+      314,
+      3110,
+      466,
+      3955,
+      2193,
+      13,
+      4844,
+      7276,
+      1204,
+      264,
+      20340,
+      314,
+      11312,
+      10964,
+      10885,
+      11,
+      3069
+    ],
+    "tokens_sha256": "64afdc3326d8d96ed5e633f58ee4e50ac03c8a7aa44950554c3f3adbb94ceb1f",
+    "full_prompt_tokens": 197,
+    "decoded_prefix_sha256": "ae46b62cd941fcbc2f410665b0f386e7f4e30f8cc24693ddac5e26339c20e2c4"
+  },
+  "fresh_state_contract": "One reserve before each execute and release after each execute; reserve clears the complete state image and resets frontier to zero.",
+  "python": "3.14.7 | packaged by Anaconda, Inc. | (main, Aug 14 2026, 10:21:40) [GCC 14.3.0]",
+  "executable": "/home/annacomnena/miniconda3/bin/python",
+  "environment": {
+    "binding": "/home/annacomnena/shifter-sm75/components/shifter-runtime/build-sm75/_cuda.cpython-314-x86_64-linux-gnu.so",
+    "binding_mtime": 1796693212.96309,
+    "ops_library": "/home/annacomnena/shifter-sm75/components/shifter-runtime/build-sm75/cuda/lib/libshifter_native_ops.so",
+    "ops_library_mtime": 1796693175.5667315,
+    "device": {
+      "device": 0,
+      "name": "NVIDIA GeForce RTX 2080 Ti",
+      "architecture": "sm_75",
+      "compiled_architecture": "75-real",
+      "compatible": true
+    }
+  },
+  "prepare": {
+    "prepare_seconds": 8.23923039296642,
+    "memory": {
+      "a4_affine_bindings": 0,
+      "a4_outlier_count_bindings": 0,
+      "canonical_g4_product_slices": 0,
+      "compact_sq2_product_slices": 0,
+      "derived_projection_bytes": 0,
+      "device_compute_capability": 75,
+      "e0m3_one_product_slices": 0,
+      "gdn_fused_replay_rounds": 0,
+      "gdn_fused_replay_storage_bytes": 0,
+      "graph_oom_fallbacks": 0,
+      "head_int8_activations_bindings": 0,
+      "interleaved_packed_weights": 0,
+      "library_weights_bytes": 0,
+      "library_workspace_bytes": 0,
+      "mapped_proposal_head": 0,
+      "output_bytes": 500736,
+      "packed_balanced_scratch_bytes": 0,
+      "packed_tiling_automatic": 0,
+      "packed_tiling_budget_limited": 0,
+      "persistent_bytes": 2053120,
+      "registered_host_weight_bytes": 0,
+      "resident_weights_bytes": 4328434944,
+      "rtx4090_product_slices": 0,
+      "shared_packed_product_slices": 0,
+      "shi4_3p_down": 0,
+      "shi4_3p_gate_up": 0,
+      "shi4_3p_rtx5090_down": 0,
+      "shi4_3p_rtx5090_gate_up": 0,
+      "shi4_3p_three_stage_wide_down": 0,
+      "shi4_3p_three_stage_wide_gate_up": 0,
+      "shi4_tiled_down": 0,
+      "shi4_tiled_gate_up": 0,
+      "shi4_verifier_a4_down": 0,
+      "shi4_verifier_a4_gate_up": 0,
+      "signed_product_slices": 0,
+      "sm8x_cutlass_product_slices": 0,
+      "state_bytes": 6852608,
+      "tiled_append_shift_weights": 0,
+      "tiled_dense_weights": 0,
+      "tiled_expert_weights": 0,
+      "tp_slot_bytes": 0,
+      "verifier_a4_min_columns": 0,
+      "vocabulary_transpose_bytes": 0,
+      "weights_device_objects": 88,
+      "weights_file_bytes": 4342592000,
+      "weights_h2d_bytes": 4328434176,
+      "weights_host_capacity": 0,
+      "weights_host_objects": 0,
+      "weights_owned_value": 0,
+      "weights_peak_staging": 268435468,
+      "weights_read_bytes": 4328435200,
+      "workspace_bytes": 19660800
+    },
+    "memory_per_rank": [
+      {
+        "a4_affine_bindings": 0,
+        "a4_outlier_count_bindings": 0,
+        "canonical_g4_product_slices": 0,
+        "compact_sq2_product_slices": 0,
+        "derived_projection_bytes": 0,
+        "device_compute_capability": 75,
+        "e0m3_one_product_slices": 0,
+        "gdn_fused_replay_rounds": 0,
+        "gdn_fused_replay_storage_bytes": 0,
+        "graph_oom_fallbacks": 0,
+        "head_int8_activations_bindings": 0,
+        "interleaved_packed_weights": 0,
+        "library_weights_bytes": 0,
+        "library_workspace_bytes": 0,
+        "mapped_proposal_head": 0,
+        "output_bytes": 500736,
+        "packed_balanced_scratch_bytes": 0,
+        "packed_tiling_automatic": 0,
+        "packed_tiling_budget_limited": 0,
+        "persistent_bytes": 2053120,
+        "registered_host_weight_bytes": 0,
+        "resident_weights_bytes": 4328434944,
+        "rtx4090_product_slices": 0,
+        "shared_packed_product_slices": 0,
+        "shi4_3p_down": 0,
+        "shi4_3p_gate_up": 0,
+        "shi4_3p_rtx5090_down": 0,
+        "shi4_3p_rtx5090_gate_up": 0,
+        "shi4_3p_three_stage_wide_down": 0,
+        "shi4_3p_three_stage_wide_gate_up": 0,
+        "shi4_tiled_down": 0,
+        "shi4_tiled_gate_up": 0,
+        "shi4_verifier_a4_down": 0,
+        "shi4_verifier_a4_gate_up": 0,
+        "signed_product_slices": 0,
+        "sm8x_cutlass_product_slices": 0,
+        "state_bytes": 6852608,
+        "tiled_append_shift_weights": 0,
+        "tiled_dense_weights": 0,
+        "tiled_expert_weights": 0,
+        "tp_slot_bytes": 0,
+        "verifier_a4_min_columns": 0,
+        "vocabulary_transpose_bytes": 0,
+        "weights_device_objects": 88,
+        "weights_file_bytes": 4342592000,
+        "weights_h2d_bytes": 4328434176,
+        "weights_host_capacity": 0,
+        "weights_host_objects": 0,
+        "weights_owned_value": 0,
+        "weights_peak_staging": 268435468,
+        "weights_read_bytes": 4328435200,
+        "workspace_bytes": 19660800
+      }
+    ],
+    "public_vocabulary": 248077,
+    "capabilities": {
+      "graphs": false,
+      "fresh_lease_per_run": true,
+      "attention": "dense causal fallback",
+      "qsa_indexer_consumed": false,
+      "qsa_indexer_execution": "absent",
+      "mtp": false
+    },
+    "component_bindings": {
+      "attention": "shifter/regions/cuda/qwen/attention-v1",
+      "dense_mlp": "shifter/regions/cuda/swiglu-v1",
+      "gdn": "shifter/regions/cuda/qwen/gdn-v1",
+      "hyper_connection": "shifter/regions/cuda/qwen4/hyper-connection-v1",
+      "ple": "shifter/regions/cuda/qwen4/ple-v1",
+      "routed_mlp": "shifter/regions/cuda/routed-swiglu-v1"
+    },
+    "kernel_bindings": {
+      "linear": "shifter/kernels/cuda/linear-v1",
+      "linear_add": "shifter/kernels/cuda/linear-add-v1",
+      "norm_swiglu": "shifter/kernels/cuda/norm-swiglu-v1",
+      "swiglu": "shifter/kernels/cuda/swiglu-v1"
+    }
+  },
+  "status": "prepare-only-pass",
+  "finished_at": "2026-12-08T09:36:00+0800"
+}

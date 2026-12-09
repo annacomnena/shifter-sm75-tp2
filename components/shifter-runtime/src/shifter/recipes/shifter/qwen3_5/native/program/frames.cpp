@@ -27,10 +27,14 @@ std::int32_t dimension(std::uint64_t value) {
 }
 
 void validate(const FrameSpec& spec) {
-    if (spec.hidden <= 0 || spec.output_rows <= 0 || spec.public_tokens <= 0 ||
+    if (spec.hidden <= 0 || spec.conditioning_hidden < 0 || spec.output_rows <= 0 ||
+        spec.public_tokens <= 0 ||
         spec.public_tokens > spec.output_rows || spec.prefill_chunk == 0 ||
         spec.batch_capacity == 0 || spec.batch_capacity > kMaximumConcurrency) {
         throw std::invalid_argument("Qwen3.5 frame geometry is invalid");
+    }
+    if (spec.conditioning_hidden && spec.conditioning_hidden < spec.hidden) {
+        throw std::invalid_argument("Qwen3.5 conditioning width must cover hidden width");
     }
     if ((spec.backend == SpeculativeBackend::None && spec.draft_window != 0) ||
         (spec.backend == SpeculativeBackend::Mtp &&
@@ -53,11 +57,13 @@ Tensor prefix(const Tensor& tensor, std::initializer_list<std::int32_t> shape) {
 
 FrameLayout plan_frames(LayoutBuilder& builder, const FrameSpec& spec) {
     validate(spec);
-    const auto batch = dimension(spec.batch_capacity);
-    const auto width = dimension(std::uint64_t(spec.draft_window) + 1);
-    const auto chunk = dimension(spec.prefill_chunk);
+    const auto batch  = dimension(spec.batch_capacity);
+    const auto width  = dimension(std::uint64_t(spec.draft_window) + 1);
+    const auto chunk  = dimension(spec.prefill_chunk);
+    const auto cond_h = spec.conditioning_hidden ? spec.conditioning_hidden : spec.hidden;
     FrameLayout out;
     out.spec            = spec;
+    out.spec.conditioning_hidden = cond_h;
     out.input_capacity  = dimension(std::max<std::uint64_t>(chunk, std::uint64_t(width) * batch));
     const auto inputs   = out.input_capacity;
     out.ingress         = builder.add(sizeof(FrameIngress), kAlignment, "execution ingress");
@@ -67,6 +73,10 @@ FrameLayout plan_frames(LayoutBuilder& builder, const FrameSpec& spec) {
     out.cache_positions = add(builder, DType::I32, {inputs}, "execution cache positions");
     out.rope_positions  = add(builder, DType::I32, {inputs, 3}, "execution rope positions");
     out.hidden = add(builder, DType::BF16, {spec.hidden, inputs}, "execution target hidden");
+    if (spec.backend == SpeculativeBackend::Mtp && cond_h != spec.hidden) {
+        out.conditioning_hidden =
+            add(builder, DType::BF16, {cond_h, inputs}, "execution pre-mixer conditioning");
+    }
     if (spec.vision) {
         out.input_embeddings =
             add(builder, DType::BF16, {spec.hidden, inputs}, "execution input embeddings");
@@ -87,15 +97,16 @@ FrameLayout plan_frames(LayoutBuilder& builder, const FrameSpec& spec) {
         auto& mtp         = out.mtp.emplace();
         const auto drafts = dimension(spec.draft_window);
         mtp.base_conditioning =
-            add(builder, DType::BF16, {spec.hidden, batch}, "MTP base conditioning");
+            add(builder, DType::BF16, {cond_h, batch}, "MTP base conditioning");
         mtp.ar_hidden =
-            add(builder, DType::BF16, {spec.hidden, batch}, "MTP autoregressive hidden");
-        mtp.next_hidden = add(builder, DType::BF16, {spec.hidden, batch}, "MTP next hidden");
-        mtp.drafts      = add(builder, DType::I32, {batch, drafts}, "MTP current drafts");
+            add(builder, DType::BF16, {cond_h, batch}, "MTP autoregressive hidden");
+        mtp.next_hidden     = add(builder, DType::BF16, {cond_h, batch}, "MTP next hidden");
+        mtp.proposal_hidden = add(builder, DType::BF16, {spec.hidden, batch}, "MTP proposal hidden");
+        mtp.drafts          = add(builder, DType::I32, {batch, drafts}, "MTP current drafts");
         mtp.proposal_logits =
             add(builder, DType::BF16, {spec.output_rows, batch}, "MTP proposal logits");
         mtp.history_conditioning =
-            add(builder, DType::BF16, {spec.hidden, inputs}, "MTP history conditioning");
+            add(builder, DType::BF16, {cond_h, inputs}, "MTP history conditioning");
         mtp.history_ids       = add(builder, DType::I32, {inputs}, "MTP history ids");
         mtp.history_positions = add(builder, DType::I32, {inputs}, "MTP history positions");
         mtp.history_columns   = add(builder, DType::I32, {batch}, "MTP history lengths");
@@ -152,7 +163,8 @@ FrameLayout plan_frames(LayoutBuilder& builder, const FrameSpec& spec) {
 MtpFrame::MtpFrame(MemorySpan backing, const MtpFrameLayout& layout)
     : base_conditioning(layout.base_conditioning.bind(backing)),
       ar_hidden(layout.ar_hidden.bind(backing)), next_hidden(layout.next_hidden.bind(backing)),
-      drafts(layout.drafts.bind(backing)), proposal_logits(layout.proposal_logits.bind(backing)),
+      proposal_hidden(layout.proposal_hidden.bind(backing)), drafts(layout.drafts.bind(backing)),
+      proposal_logits(layout.proposal_logits.bind(backing)),
       history_conditioning(layout.history_conditioning.bind(backing)),
       history_ids(layout.history_ids.bind(backing)),
       history_positions(layout.history_positions.bind(backing)),
@@ -237,6 +249,9 @@ ExecutionFrame::ExecutionFrame(MemorySpan backing, const FrameLayout& layout)
     output_tokens =
         Tensor(egress.subspan(offsetof(FrameEgress, tokens)), DType::I32, {width, batch});
     output_counts = Tensor(egress.subspan(offsetof(FrameEgress, counts)), DType::I32, {batch});
+    if (layout.conditioning_hidden) {
+        conditioning_hidden = layout.conditioning_hidden->bind(backing);
+    }
     if (layout.logits) logits = layout.logits->bind(backing);
     if (layout.input_embeddings) input_embeddings = layout.input_embeddings->bind(backing);
     if (layout.visual_indices) visual_indices = layout.visual_indices->bind(backing);
@@ -290,7 +305,11 @@ FrameInputView ExecutionFrame::input_view(std::int32_t width, std::int32_t batch
     return {.ids             = prefix(input_ids, {width, batch}),
             .cache_positions = prefix(cache_positions, {width, batch}),
             .rope_positions  = prefix(rope_positions, {width * batch, 3}),
-            .hidden          = prefix(hidden, {spec.hidden, width, batch})};
+            .hidden          = prefix(hidden, {spec.hidden, width, batch}),
+            .conditioning_hidden = conditioning_hidden.data
+                                       ? prefix(conditioning_hidden,
+                                                {spec.conditioning_hidden, width, batch})
+                                       : Tensor{}};
 }
 
 FrameInputView ExecutionFrame::decode_view(std::int32_t width, std::int32_t batch) const {
@@ -298,7 +317,10 @@ FrameInputView ExecutionFrame::decode_view(std::int32_t width, std::int32_t batc
     if (width > 16) throw std::invalid_argument("Qwen3.5 decode exceeds its token capacity");
     return {prefix(width == 1 ? anchors : input_ids, {width, batch}),
             prefix(decode_positions, {width, batch}), prefix(decode_rope, {width * batch, 3}),
-            prefix(hidden, {spec.hidden, width, batch})};
+            prefix(hidden, {spec.hidden, width, batch}),
+            conditioning_hidden.data
+                ? prefix(conditioning_hidden, {spec.conditioning_hidden, width, batch})
+                : Tensor{}};
 }
 
 FrameInputView ExecutionFrame::host_decode_view(std::int32_t width, std::int32_t batch) const {
@@ -310,6 +332,7 @@ FrameInputView ExecutionFrame::host_decode_view(std::int32_t width, std::int32_t
     return {width == 1 ? view(host_ingress->anchors, {1, batch}) : Tensor{},
             view(host_ingress->decode_positions, {width, batch}),
             view(host_ingress->decode_rope, {width * batch, 3}),
+            {},
             {}};
 }
 
@@ -318,7 +341,8 @@ FrameInputView ExecutionFrame::host_input_view(std::int32_t width, std::int32_t 
     return {.ids             = prefix(host_input_ids, {width, batch}),
             .cache_positions = prefix(host_cache_positions, {width, batch}),
             .rope_positions  = prefix(host_rope_positions, {width * batch, 3}),
-            .hidden          = {}};
+            .hidden          = {},
+            .conditioning_hidden = {}};
 }
 
 } // namespace shifter_native::models::qwen3_5

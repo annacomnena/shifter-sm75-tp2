@@ -144,7 +144,7 @@ def _direct_profile(args):
         fields["scheduling"]["chunked_prefill"] = False
     fields.update({name: values[name] for name in
                    ("recipe", "recipe_revision", "logical_model_prefix", "tokenizer", "context_size",
-                    "cache_dir", "prepared_cache")
+                    "cache_dir", "prepared_cache", "tensor_parallel", "devices")
                    if name in values})
     model = values.get("model_option", values.get("model"))
     return Profile(model=model, served_model_name=values.get("served_model_name", model),
@@ -280,6 +280,10 @@ def parser(prog="shifter"):
     servep.add_argument("--kv-cache-scale", type=float, help=argparse.SUPPRESS)
     servep.add_argument("-np", "--parallel", "--max-sequences", dest="max_sequences", type=int,
                          help="concurrent request slots for this model (positive integer)")
+    servep.add_argument("--tensor-parallel", type=int, choices=(1, 2),
+                         help="tensor parallel GPU count (1 or 2)")
+    servep.add_argument("--devices", type=int, nargs="+",
+                         help="CUDA device ordinals for execution")
     servep.add_argument("--max-batch-tokens", type=_positive_or_auto)
     servep.add_argument("--prefill-chunk-size", type=_positive_or_auto)
     servep.add_argument("--no-chunked-prefill", action="store_true")

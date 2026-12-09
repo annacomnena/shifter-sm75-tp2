@@ -56,10 +56,20 @@ struct KvPoolId {
     friend constexpr bool operator==(KvPoolId, KvPoolId) noexcept = default;
 };
 
-// IDs describe logical history kinds, not physical memory partitions.
+enum class KvPoolPositionUnit : std::uint8_t {
+    Token,
+    CompressedGroup,
+};
+
+// KV histories address semantic positions. Compressed indexer groups cover
+// source_tokens_per_unit prompt tokens, while ordinary KV positions cover one token.
 struct KvPoolDescriptor {
     KvPoolId id;
     std::string_view label;
+    KvPoolPositionUnit position_unit      = KvPoolPositionUnit::Token;
+    std::uint32_t source_tokens_per_unit = 1;
+
+    [[nodiscard]] constexpr bool operator==(const KvPoolDescriptor&) const noexcept = default;
 };
 
 // Exact features for the startup-selected static prefill cost model. They describe only the

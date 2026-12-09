@@ -87,6 +87,7 @@ if(SHIFTER_BUILD_CUDA)
   target_compile_features(shifter_sm75_s8_peak_probe PRIVATE cxx_std_20)
   target_include_directories(shifter_sm75_s8_peak_probe PRIVATE ${native_includes})
   target_link_libraries(shifter_sm75_s8_peak_probe PRIVATE shifter_native_ops shifter_native_pquant_e0)
+
   pybind11_add_module(_cuda
     src/shifter/recipes/types/cuda/bindings/cuda.cpp
     src/shifter/processing/cuda/native/binding.cpp)

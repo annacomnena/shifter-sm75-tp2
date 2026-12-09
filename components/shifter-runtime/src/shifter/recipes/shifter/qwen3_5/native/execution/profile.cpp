@@ -86,7 +86,15 @@ public:
         const std::array inputs{plan_.input(a.query), plan_.input(a.key), plan_.input(a.gate),
                                 plan_.input(a.value)};
         MtpProfile out;
-        out.input_projection       = linear(w.input_projection);
+        if (w.hyper_connection_mixer) {
+            out.e_proj = linear(w.e_proj);
+            out.h_proj = linear(w.h_proj);
+        } else {
+            out.input_projection = linear(w.input_projection);
+        }
+        if (def_.config().text.indexer) {
+            out.index_qk_proj = linear(a.index_qk_proj);
+        }
         out.output                 = linear(a.output);
         out.output_head            = linear(w.output_head_use);
         out.ffn                    = ffn(w.layer);

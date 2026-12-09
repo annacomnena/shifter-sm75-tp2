@@ -396,7 +396,14 @@ Config parse_config(const artifact::Directory& directory, const LoadOptions& opt
         if (options.vision) { out.vision = vision(companion(directory, "vision").config); }
         if (out.mtp) {
             const auto& config = companion(directory, "mtp").config;
-            require_members(config, {"architectures"}, {}, "MTP config");
+            if (out.text.architecture == Architecture::Qwen4Moe) {
+                require_members(config, {"architectures", "num_hidden_layers"}, {}, "MTP config");
+                if (dimension(config, "num_hidden_layers") != 1) {
+                    throw ArtifactError("Qwen4 MTP requires one physical layer");
+                }
+            } else {
+                require_members(config, {"architectures"}, {}, "MTP config");
+            }
             const char* expected_mtp =
                 out.text.architecture == Architecture::Qwen4Moe   ? "Qwen4MoeMTP"
                 : out.text.architecture == Architecture::Qwen3_5Moe ? "Qwen3_5MoeMTP"

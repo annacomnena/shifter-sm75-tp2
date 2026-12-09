@@ -23,6 +23,7 @@ ResourceSpec fixture_spec(uint32_t indexer_layers, uint32_t concurrency) {
         .kv_storage = KvCacheStorage::BFloat16,
         .kv_table_rows = static_cast<int32_t>(concurrency),
         .indexer_layers = indexer_layers,
+        .mtp_indexer_layers = 1,
         .indexer_compress_ratio = 4,
         .indexer_head_dim = 128,
     };
@@ -41,6 +42,8 @@ ResourceSpec fixture_spec(uint32_t indexer_layers, uint32_t concurrency) {
         .compress_ratio = 4,
         .rotary_dim = 64,
     };
+    spec.state_images.mtp_indexer_tail = spec.state_images.indexer_tail;
+    spec.state_images.mtp_indexer_tail->layers = 1;
     spec.state_images.hidden = 128;
     spec.frame.hidden = 128;
     spec.frame.output_rows = 128;
@@ -64,6 +67,13 @@ py::dict inspect(uint32_t layers, uint32_t concurrency) {
         indexer.pages.planes.empty()) {
         throw std::logic_error("planned indexer layer plane inventory is inconsistent");
     }
+    if (!layout.decoder.mtp_indexer_kv) {
+        throw std::logic_error("planned MTP indexer cache is absent");
+    }
+    const auto& mtp_indexer = *layout.decoder.mtp_indexer_kv;
+    if (mtp_indexer.layers != 1 || mtp_indexer.pages.planes.size() != 1) {
+        throw std::logic_error("planned MTP indexer cache is independent");
+    }
     for (const auto& plane : indexer.pages.planes) {
         if (plane.tensor.dtype != DType::BF16 ||
             plane.tensor.shape[0] != 128 || plane.tensor.shape[2] != 1) {
@@ -75,6 +85,9 @@ py::dict inspect(uint32_t layers, uint32_t concurrency) {
     if (!state.indexer_tail || !state.indexer_tail_rotation || !state.indexer_tail_count ||
         !state.indexer_committed_groups) {
         throw std::logic_error("planned indexer StateImage is incomplete");
+    }
+    if (!state.has_mtp_indexer()) {
+        throw std::logic_error("planned MTP indexer StateImage is incomplete");
     }
     const auto field_layers = [&](StateField field) {
         return state.images.fields.at(field.index).layers;
@@ -125,6 +138,24 @@ py::dict inspect(uint32_t layers, uint32_t concurrency) {
             rotation_layout.layer_stride * rotation_layout.layers) {
         throw std::logic_error("indexer StateImage layer fields overlap or are repeated");
     }
+    const auto& mtp_frontier_layout =
+        state.images.fields.at((*state.mtp_indexer_committed_groups).index);
+    if (mtp_frontier_layout.tensor.region.offset <
+            committed_layout.tensor.region.offset +
+                committed_layout.layer_stride * committed_layout.layers ||
+        mtp_frontier_layout.layers != 1) {
+        throw std::logic_error("MTP indexer StateImage fields overlap target state");
+    }
+    const StateImageViews views(image.span(), state);
+    if (!views.has_target_indexer() || !views.has_mtp_indexer_tail()) {
+        throw std::logic_error("planned target and MTP indexer views are incomplete");
+    }
+    const auto snapshot = views.mtp_indexer_snapshot();
+    if (views.mtp_indexer_snapshot_bytes() !=
+        snapshot.tail.bytes + snapshot.rotation.bytes + snapshot.count.bytes +
+            snapshot.frontier.bytes) {
+        throw std::logic_error("MTP indexer snapshot size disagrees with its regions");
+    }
 
     py::dict result;
     result["layer_planes"] = indexer.pages.planes.size();
@@ -134,6 +165,11 @@ py::dict inspect(uint32_t layers, uint32_t concurrency) {
     result["frontier_planes"] = field_layers(*state.indexer_committed_groups);
     result["frontier_theoretical_elements"] = indexer.layers;
     result["frontier_actual_elements"] = committed_0.numel();
+    result["mtp_layer_planes"] = mtp_indexer.pages.planes.size();
+    result["mtp_tail_planes"] = state.images.fields.at((*state.mtp_indexer_tail).index).layers;
+    result["mtp_frontier_planes"] =
+        state.images.fields.at((*state.mtp_indexer_committed_groups).index).layers;
+    result["mtp_snapshot_bytes"] = views.mtp_indexer_snapshot_bytes();
     return result;
 }
 

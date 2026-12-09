@@ -11,6 +11,7 @@ import sys
 
 import pytest
 import torch
+import numpy as np
 
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -36,7 +37,7 @@ def _write_checkpoint(root: Path) -> Path:
         return root
     root.mkdir(parents=True)
     h = 1024
-    vocab = 32
+    vocab = 256
     hc = 2
     hc_wide = hc * h
     hc_rank = 64
@@ -210,14 +211,13 @@ def _write_checkpoint(root: Path) -> Path:
             "rope_parameters": {
                 "rope_theta": 10000.0,
                 "partial_rotary_factor": 0.25,
-                "mrope_section": [8, 12, 12],
+                "mrope_section": [3, 3, 2],
             },
             "linear_num_key_heads": 2,
             "linear_key_head_dim": 64,
             "linear_num_value_heads": 2,
             "linear_value_head_dim": 64,
             "linear_conv_kernel_dim": 4,
-            "intermediate_size": shared_ir,
             "num_experts": experts,
             "num_experts_per_tok": 2,
             "moe_intermediate_size": moe_ir,
@@ -238,8 +238,22 @@ def _write_checkpoint(root: Path) -> Path:
         },
     }
     (root / "config.json").write_text(json.dumps(config))
-    for kind in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json"):
-        (root / kind).write_text("{}" if kind.endswith(".json") else "x")
+    visible_bytes = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    byte_symbols = [*visible_bytes, *range(256, 512 - len(visible_bytes))]
+    tokenizer = {
+        "model": {"type": "BPE", "vocab": {chr(code): i for i, code in enumerate(byte_symbols)}, "merges": []},
+        "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
+            {"type": "Split", "behavior": "Isolated", "pattern": {"Regex":
+             r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"}},
+            {"type": "ByteLevel", "add_prefix_space": False, "use_regex": False},
+        ]},
+        "decoder": {"type": "ByteLevel"},
+        "added_tokens": [],
+    }
+    (root / "tokenizer.json").write_text(json.dumps(tokenizer))
+    (root / "tokenizer_config.json").write_text('{"added_tokens_decoder": {}}')
+    (root / "chat_template.jinja").write_text("x")
+    (root / "generation_config.json").write_text('{"eos_token_id": 1}')
     return root
 
 
@@ -375,7 +389,8 @@ def test_qwen4_converter_cli_cpu_only_and_indexer(tmp_path: Path, synthetic_mode
     assert result.returncode == 0, result.stderr
     assert output.exists()
     assert not output.with_name(output.name + ".resume.json").exists()
-    from artifact_resume import read_manifest
+    from artifact_resume import read_back, read_manifest
+    from safetensors.torch import load_file
 
     manifest = read_manifest(output)
     indexer = [
@@ -391,6 +406,51 @@ def test_qwen4_converter_cli_cpu_only_and_indexer(tmp_path: Path, synthetic_mode
         "text/layers/0/attention/query",
         "text/layers/0/attention/indexer/index_qk_proj",
     }
+    tensors = load_file(model / "model.safetensors")
+    layer0 = "model.language_model.layers.0."
+    layer1 = "model.language_model.layers.1."
+
+    q_proj = tensors[layer0 + "self_attn.q_proj.weight"]
+    q_width = 16 * 64
+    row_order = np.arange(2 * q_width).reshape(-1, 2, 64)
+    q_rows = torch.from_numpy(row_order[:, 0, :].ravel())
+    gate_rows = torch.from_numpy(row_order[:, 1, :].ravel())
+    expected_attention_body = torch.cat(
+        (
+            q_proj[q_rows],
+            tensors[layer0 + "self_attn.k_proj.weight"],
+            q_proj[gate_rows],
+            tensors[layer0 + "self_attn.v_proj.weight"],
+        ),
+        dim=0,
+    )
+    expected_attention = (
+        expected_attention_body.contiguous().view(torch.uint16).numpy().tobytes()
+    )
+    assert read_back(output, "text.layers.0.attn.qkv") == expected_attention
+
+    expected_gdn = torch.cat(
+        (
+            tensors[layer1 + "linear_attn.in_proj_qkv.weight"],
+            tensors[layer1 + "linear_attn.in_proj_z.weight"],
+        ),
+        dim=0,
+    ).contiguous()
+    assert (
+        read_back(output, "text.layers.1.gdn.qkv")
+        == expected_gdn.view(torch.uint16).numpy().tobytes()
+    )
+    expected_control = torch.cat(
+        (
+            tensors[layer1 + "linear_attn.in_proj_a.weight"],
+            tensors[layer1 + "linear_attn.in_proj_b.weight"],
+        ),
+        dim=0,
+    ).contiguous()
+    assert (
+        read_back(output, "text.layers.1.gdn.ab_control")
+        == expected_control.view(torch.uint16).numpy().tobytes()
+    )
 
 
 def test_qwen4_converter_cli_resume_matches_baseline(tmp_path: Path, synthetic_model: Path):
@@ -575,3 +635,94 @@ def test_stale_source_does_not_create_the_requested_new_staging_dir(
         )
     assert not new_staging.exists()
     assert output.with_name(output.name + ".resume.json").exists()
+
+
+def test_qwen4_converter_include_mtp(tmp_path: Path, synthetic_model: Path):
+    pytest.importorskip("safetensors")
+    pytest.importorskip("shifter_quant")
+    from safetensors.torch import load_file, save_file
+    from shifter.weights.adapters.native_artifact.reader import Artifact
+    from qwen4_convert import convert_checkpoint
+
+    model = tmp_path / "model-mtp"
+    shutil.copytree(synthetic_model, model)
+    tensors = load_file(model / "model.safetensors")
+    # Copy layer 0 (full_attention + HC + MoE) into mtp.layers.0 and add MTP stem/top-HC.
+    for key, value in list(tensors.items()):
+        if key.startswith("model.language_model.layers.0."):
+            suffix = key[len("model.language_model.layers.0."):]
+            tensors["mtp.layers.0." + suffix] = value.clone()
+    h = tensors["lm_head.weight"].shape[1]
+    hc_wide = tensors["model.language_model.hyper_connection_mixer.hc_norm.weight"].shape[0]
+    hc_rank = tensors["model.language_model.hyper_connection_mixer.input_mix_weight_down.weight"].shape[0]
+    tensors["mtp.pre_fc_norm_embedding.weight"] = _tensor("e", (h,), torch.bfloat16)
+    tensors["mtp.pre_fc_norm_hidden.weight"] = _tensor("h", (hc_wide,), torch.bfloat16)
+    tensors["mtp.fc_embedding.weight"] = _tensor("ep", (h, h), torch.bfloat16)
+    tensors["mtp.fc_hidden.weight"] = _tensor("hp", (h, h), torch.bfloat16)
+    tensors["mtp.hyper_connection_mixer.hc_norm.weight"] = _tensor("tn", (hc_wide,), torch.bfloat16)
+    tensors["mtp.hyper_connection_mixer.input_mix_weight_down.weight"] = _tensor("td", (hc_rank, hc_wide), torch.bfloat16)
+    tensors["mtp.hyper_connection_mixer.input_mix_weight_up.weight"] = _tensor("tu", (hc_wide, hc_rank), torch.bfloat16)
+    save_file(tensors, model / "model.safetensors")
+    (model / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {key: "model.safetensors" for key in tensors}})
+    )
+
+    output = tmp_path / "qwen4-mtp.shiftr"
+    convert_checkpoint(model, output, iterations=0, staging_dir=tmp_path / "staging", include_mtp=True)
+
+    with Artifact(output) as artifact:
+        assert "mtp" in artifact.directory.components
+        mtp_comp = artifact.directory.components["mtp"]
+        assert mtp_comp["config"]["architectures"] == ["Qwen4MoeMTP"]
+        for param in (
+            "mtp/embedding_norm",
+            "mtp/hidden_norm",
+            "mtp/e_proj",
+            "mtp/h_proj",
+            "mtp/hyper_connection/hc_norm",
+            "mtp/hyper_connection/input_mix_weight_down",
+            "mtp/hyper_connection/input_mix_weight_up",
+            "mtp/layers/0/attn_hyper_connection/block_inject_weight",
+            "mtp/layers/0/mlp_hyper_connection/block_inject_weight",
+            "mtp/layers/0/attention/indexer/index_qk_proj",
+            "mtp/layers/0/moe/router",
+            "mtp/layers/0/moe/experts/0/gate",
+        ):
+            assert param in artifact.directory.bindings, f"missing {param}"
+        head_inputs = {u["input"] for u in artifact.directory.uses if u["parameter"] == "text/output_head"}
+        assert {"text/final_hidden", "mtp/final_hidden"} <= head_inputs
+        expected_mtp_objects = {
+            "mtp/embedding_norm": "mtp.embedding_norm",
+            "mtp/hidden_norm": "mtp.hidden_norm",
+            "mtp/e_proj": "mtp.e_proj",
+            "mtp/h_proj": "mtp.h_proj",
+            "mtp/hyper_connection/hc_norm": "mtp.hyper_connection.hc_norm",
+            "mtp/hyper_connection/input_mix_weight_down": (
+                "mtp.hyper_connection.input_mix_weight_down"
+            ),
+            "mtp/hyper_connection/input_mix_weight_up": (
+                "mtp.hyper_connection.input_mix_weight_up"
+            ),
+        }
+        for parameter, object_id in expected_mtp_objects.items():
+            assert artifact.directory.bindings[parameter]["object"] == object_id
+            shape = artifact.by_id[object_id].shape
+            expected_shape = {
+                "mtp/embedding_norm": (h,),
+                "mtp/hidden_norm": (hc_wide,),
+                "mtp/e_proj": (h, h),
+                "mtp/h_proj": (h, h),
+                "mtp/hyper_connection/hc_norm": (hc_wide,),
+                "mtp/hyper_connection/input_mix_weight_down": (hc_rank, hc_wide),
+                "mtp/hyper_connection/input_mix_weight_up": (hc_wide, hc_rank),
+            }[parameter]
+            assert shape == expected_shape
+
+        assert artifact.directory.bindings["text/output_head"]["object"] == (
+            "text.output_head"
+        )
+        assert not any(
+            name.startswith("mtp.")
+            and any(token in name for token in ("embed_tokens", "lm_head", "shared_head"))
+            for name in artifact.by_id
+        )

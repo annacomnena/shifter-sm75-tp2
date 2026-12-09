@@ -20,6 +20,7 @@ struct DecoderStateSpec {
     bool enable_mtp                     = false;
     std::int32_t kv_table_rows          = 1;
     std::uint32_t indexer_layers        = 0;
+    std::uint32_t mtp_indexer_layers    = 0;
     std::uint32_t indexer_compress_ratio = 0;
     std::int32_t indexer_head_dim       = 0;
 };
@@ -36,10 +37,11 @@ struct PagedKVCacheLayout {
 struct PagedKeyCacheLayout {
     KVPageLayout pages;
     KVExecutionTableLayout execution_tables;
-    std::uint32_t layers      = 0;
-    std::uint32_t max_context = 0;
-    std::int32_t kv_heads     = 0;
-    std::int32_t head_dim     = 0;
+    std::uint32_t layers                     = 0;
+    std::uint32_t max_context                = 0;
+    std::uint32_t source_tokens_per_position = 1;
+    std::int32_t kv_heads                    = 0;
+    std::int32_t head_dim                    = 0;
 };
 
 [[nodiscard]] PagedKVCacheLayout plan_paged_kv_cache(LayoutBuilder& builder, std::uint32_t layers,
@@ -82,6 +84,11 @@ private:
 
     const PagedKeyCache* cache_ = nullptr;
     Tensor page_offsets_;
+};
+
+struct PagedKeyCacheRange {
+    std::uint32_t begin = 0;
+    std::uint32_t count = 0;
 };
 
 class PagedKVCache {
@@ -142,6 +149,9 @@ public:
         return execution_tables_;
     }
     [[nodiscard]] PagedKeyCacheView execution_view(std::int32_t row) const;
+    [[nodiscard]] PagedPlaneView batch_layer_view(std::uint32_t layer) const;
+    [[nodiscard]] PagedPlaneView batch_layer_view(PagedKeyCacheRange range,
+                                                  std::uint32_t layer = 0) const;
 
 private:
     friend class PagedKeyCacheView;
@@ -159,6 +169,7 @@ private:
 struct DecoderStateLayout {
     PagedKVCacheLayout text_kv;
     std::optional<PagedKeyCacheLayout> indexer_kv;
+    std::optional<PagedKeyCacheLayout> mtp_indexer_kv;
     std::optional<PagedKVCacheLayout> mtp_kv;
 };
 
@@ -168,6 +179,7 @@ struct DecoderStateLayout {
 struct DecoderState {
     PagedKVCache text_kv;
     std::optional<PagedKeyCache> indexer_kv;
+    std::optional<PagedKeyCache> mtp_indexer_kv;
     std::optional<PagedKVCache> mtp_kv;
 
     DecoderState(MemorySpan arena, MemorySpan backing, const DecoderStateLayout& layout);
@@ -176,6 +188,8 @@ struct DecoderState {
     [[nodiscard]] const PagedKVCache* mtp_cache() const noexcept;
     [[nodiscard]] PagedKeyCache* indexer_cache() noexcept;
     [[nodiscard]] const PagedKeyCache* indexer_cache() const noexcept;
+    [[nodiscard]] PagedKeyCache* mtp_indexer_cache() noexcept;
+    [[nodiscard]] const PagedKeyCache* mtp_indexer_cache() const noexcept;
 };
 
 } // namespace shifter_native::models::qwen3_5

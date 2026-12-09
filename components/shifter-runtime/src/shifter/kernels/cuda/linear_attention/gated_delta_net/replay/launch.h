@@ -14,11 +14,15 @@ enum class FoldGeometryId {
     Layers48Heads48,
     Layers48Heads24,
     Layers30Heads32,
+    Layers3Heads32,
+    Layers30Heads16,
+    Layers3Heads16,
     Layers36Heads48,
     Layers36Heads24
 };
 
 inline FoldGeometryId select_fold_geometry(const GdnReplayRecordSpec& spec) {
+
     if (spec.qk_heads == 16 && spec.value_heads == 48 && spec.conv_channels == 10240) {
         if (spec.layers == 48) return FoldGeometryId::Layers48Heads48;
         if (spec.layers == 36) return FoldGeometryId::Layers36Heads48;
@@ -27,9 +31,14 @@ inline FoldGeometryId select_fold_geometry(const GdnReplayRecordSpec& spec) {
         if (spec.layers == 48) return FoldGeometryId::Layers48Heads24;
         if (spec.layers == 36) return FoldGeometryId::Layers36Heads24;
     }
-    if (spec.layers == 30 && spec.qk_heads == 16 && spec.value_heads == 32 &&
-        spec.conv_channels == 8192)
-        return FoldGeometryId::Layers30Heads32;
+    if (spec.qk_heads == 16 && spec.value_heads == 32 && spec.conv_channels == 8192) {
+        if (spec.layers == 30) return FoldGeometryId::Layers30Heads32;
+        if (spec.layers == 3) return FoldGeometryId::Layers3Heads32;
+    }
+    if (spec.qk_heads == 8 && spec.value_heads == 16 && spec.conv_channels == 4096) {
+        if (spec.layers == 30) return FoldGeometryId::Layers30Heads16;
+        if (spec.layers == 3) return FoldGeometryId::Layers3Heads16;
+    }
     throw std::invalid_argument("gdn_replay_fold: unsupported record geometry");
 }
 

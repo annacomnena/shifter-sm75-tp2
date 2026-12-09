@@ -63,7 +63,7 @@ def _rel_l2(a: torch.Tensor, b: torch.Tensor) -> float:
     return float(torch.linalg.norm(af - bf) / (torch.linalg.norm(bf) + 1e-8))
 
 
-@pytest.mark.parametrize("tokens", [1, 7, 33])
+@pytest.mark.parametrize("tokens", [1, 7, 33, 129])
 def test_qwen4_hc_expand_step_matches_reference(probe, tokens: int):
     torch.manual_seed(1234 + tokens)
     hidden, streams, rank, eps = 2048, 4, 256, 1e-6

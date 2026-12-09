@@ -80,6 +80,15 @@ public:
         return prefixes_.at(index);
     }
 
+    [[nodiscard]] const HistoryPrefix* prefix_for_pool(std::uint32_t pool) const noexcept {
+        const auto match =
+            std::find_if(prefixes_.begin(), prefixes_.end(),
+                         [pool](const HistoryPrefix& prefix) {
+                             return prefix.history().pool_id == pool;
+                         });
+        return match == prefixes_.end() ? nullptr : &*match;
+    }
+
     [[nodiscard]] std::span<const HistoryPrefix> prefixes() const noexcept { return prefixes_; }
 
     void set_use(ContextUse use, ContextMemory memory = ContextMemory::Device) {

@@ -27,6 +27,22 @@ struct LinearBf16Output {
     }
 };
 
+// The hyper-connection injection projection is the only BF16 contraction whose
+// output is an FP32 coefficient plane. Keeping the store policy next to the BF16
+// policy lets the same contraction body feed either representation.
+struct LinearF32Output {
+    float* data;
+    std::int32_t rows;
+
+    __device__ __forceinline__ float* at(int row, int token) const {
+        return data + static_cast<std::int64_t>(token) * rows + row;
+    }
+
+    __device__ __forceinline__ void store(int row, int token, float value) const {
+        *at(row, token) = value;
+    }
+};
+
 struct LinearBf16StridedOutput {
     __nv_bfloat16* data;
     std::int64_t leading_dim;

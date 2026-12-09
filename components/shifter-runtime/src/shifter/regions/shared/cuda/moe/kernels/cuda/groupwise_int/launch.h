@@ -10,11 +10,13 @@ bool prepare_expert_tiles(ExpertMatrixDeviceView&, int count, int rows, int colu
 
 inline constexpr int channel_group_columns(int tokens) { return tokens < 1024 ? 32 : 64; }
 inline constexpr int kGroupedExpertTokenLimit = 8;
+inline constexpr int kAdaptiveTileColumns = -1;
 
 struct GroupedInfo {
     int jobs;
     int direct;
     int spread;
+    int selected_columns;
 };
 
 struct GroupedStorage {
@@ -45,6 +47,7 @@ struct SharedPlan {
 struct GroupedPlan {
     bool channel = false;
     int columns            = 0;
+    int tile_columns       = 0; // Probe-only explicit product tile; zero keeps auto.
     bool adaptive          = false;
     int spread_numerator   = 0;
     int spread_denominator = 0;

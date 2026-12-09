@@ -651,12 +651,6 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
         bound[i] = {full.name, full.source_objects, std::move(view), full.uses};
     }
 
-    if (tp_rank == 0) {
-        std::fprintf(stderr,
-                     "[tp_shard rank=0] non_moe cap=%zu read=%zu objs=%zu n_weights=%zu\n",
-                     storage->stats.device_capacity_bytes, storage->stats.read_bytes,
-                     storage->stats.device_object_count, n_weights);
-    }
     std::vector<ExpertBankSource> banks(full_def->expert_banks().size());
     storage->resident_by_bank.resize(full_def->expert_banks().size());
     if (!full_def->expert_banks().empty()) {
@@ -701,13 +695,6 @@ std::unique_ptr<ModelShard> materialize_tp_shard(
             storage->stats.h2d_bytes += art.stats().h2d_bytes;
             storage->stats.device_capacity_bytes += art.stats().device_capacity_bytes;
             storage->stats.device_object_count += art.stats().device_object_count;
-            if (tp_rank == 0) {
-                std::fprintf(stderr,
-                             "[tp_shard rank=0] bank=%u art cap=%zu read=%zu h2d=%zu objs=%zu\n",
-                             m->bank.index, art.stats().device_capacity_bytes,
-                             art.stats().read_bytes, art.stats().h2d_bytes,
-                             art.stats().device_object_count);
-            }
             storage->expert_artifacts.push_back(std::move(art));
             storage->resident_by_bank.at(m->bank.index) =
                 std::make_unique<moe::ResidentExpertBank>(std::move(resident_vec.at(0)));

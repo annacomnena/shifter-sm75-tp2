@@ -180,6 +180,14 @@ PYBIND11_MODULE(_cuda, m) {
         .def("execution_stages", &PreparedRecipe::execution_stages,
              py::call_guard<py::gil_scoped_release>())
         .def("close", &PreparedRecipe::close, py::call_guard<py::gil_scoped_release>())
+        .def("enable_qsa_trace", &PreparedRecipe::enable_qsa_trace, py::arg("enabled"),
+             py::call_guard<py::gil_scoped_release>())
+        .def("take_qsa_trace", &PreparedRecipe::take_qsa_trace,
+             py::call_guard<py::gil_scoped_release>())
+        .def("enable_layer_trace", &PreparedRecipe::enable_layer_trace, py::arg("enabled"),
+             py::call_guard<py::gil_scoped_release>())
+        .def("take_layer_trace", &PreparedRecipe::take_layer_trace,
+             py::call_guard<py::gil_scoped_release>())
         .def("configure_shi4", &PreparedRecipe::configure_shi4, py::arg("clips"),
              py::arg("three_product") = false, py::call_guard<py::gil_scoped_release>());
 }

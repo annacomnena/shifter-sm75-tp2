@@ -1,0 +1,12 @@
+===[ Qwen4 4L final test ]===
+xid baseline: 203 rows (marker 2026-12-09T12:45:59.430814054)
+gpu before:
+    0, 916 MiB, 22528 MiB, 49, 10 %, P2
+    1, 58 MiB, 22528 MiB, 43, 8 %, P8
+..                                                                       [100%]
+2 passed in 29.25s
+gpu after:
+    0, 899 MiB, 22528 MiB, 50, 8 %, P2
+    1, 58 MiB, 22528 MiB, 46, 1 %, P5
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

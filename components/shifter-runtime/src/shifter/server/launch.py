@@ -172,8 +172,12 @@ def prepare_profiles(profiles, *, startup=None, resolved_model=False):
                 launches = list(_resolve_launches(profiles))
             from shifter.installation.native_components import activate_cuda_backend
 
-            activate_cuda_backend(plan.configuration["device"] for _, plan, _, _, _ in launches
-                                  if plan.runtime_type == "cuda" and "device" in plan.configuration)
+            activate_cuda_backend(
+                device
+                for _, plan, _, _, _ in launches
+                if plan.runtime_type == "cuda" and ("devices" in plan.configuration or "device" in plan.configuration)
+                for device in (plan.configuration.get("devices") or [plan.configuration["device"]])
+            )
             for _, plan, base, _, _ in launches:
                 if startup is not None:
                     config = plan.configuration

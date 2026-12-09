@@ -2,7 +2,7 @@
 
 状态：**AUDIT PASS（语义与 header 审计）**
 
-Qwen4 MTP 的生产权重映射、数值路径和事务状态适配：**NOT IMPLEMENTED**
+本文记录初始审计。原生实现及验证进展见第 13 节。
 
 本任务只冻结真实 checkpoint 的 MTP 契约，并审计现有 qwen3.5 运行时接口能否承载
 Qwen4 MTP。没有实现 MTP loader/kernel/state，也没有把已有 DFlash 或 qwen3.5
@@ -475,4 +475,131 @@ MTP-01 交付了可复现的审计和冻结契约。后续 MTP 工作至少需�
 7. 在先在 CPU/reference 上对拍 Qwen4 MTP 和 target verify，再在主模型通过后做
    GPU 路径；不能把当前 transaction 测试当作 MTP 数学或真实状态恢复的通过证据。
 
-当前状态仍是 `MTP-01 audit PASS` 加 `Qwen4 MTP weights/math/state NOT IMPLEMENTED`。
+## 13. 原生适配进展（2026-12-08）
+
+转换器的 `--include-mtp` 导出一个物理 MTP 层，复用主 embedding 与 LM head。CUDA
+执行四流 stem、QSA、两次 block HC 注入、MoE 和 top HC mixer。独立 MTP
+索引缓存维护压缩 K、tail、旋转状态和 frontier。Draft 结束时恢复索引状态。
+
+Verify 最初尝试整窗执行。早期因整窗与逐 token decode 的最大 logits
+绝对差 `0.03125` 而退回逐 token；2026-12-09 的因果探针与逐层残差对照确认
+这是 BF16 reduction order（以及 MoE 路由翻转），并非跨 token 污染或越界，
+且整窗 verify 与普通 rectangular width=k+1 target pass 逐元素相等，因此
+重新启用单窗口 `M=k+1` verify。部分接受时恢复 `verification_image` 后按
+接受前缀 fold GDN、extract PLE、重放 QSA records 和 MTP history；取消时恢复
+原镜像。详见 [PERF-04-MTP-WINDOW-VERIFY.md](PERF-04-MTP-WINDOW-VERIFY.md)。
+
+通过 `tools/safe_run.sh` 在 RTX 2080 Ti 上验证四层目标产物。产物复用已量化的前
+四层目标权重，并使用 checkpoint 的 MTP 直接张量和单独量化的 256 个真实 MTP
+路由专家（W4 gate/up、W5 down，`iterations=0`）。`k=2` 时，TP1 eager 和 TP2
+CUDA Graph 均通过目标逐 token logits 对照（`rtol=1e-5`、`atol=1e-5`），覆盖取消、
+部分提交、完整提交、批内不同提交长度、slot 复用和跨四 token QSA 压缩分组。
+`test_qwen4_mtp_cuda.py` 共通过 2 项（36.28 秒），无新增 Xid（`203 → 203`）。
+2026-12-09 整窗 verify 复跑 4 层 2 项（29.25 秒）、40 层 TP2 1 项（49.8 秒），
+均无新增 Xid；测试同时用逐元素探针确认整窗 verify 与普通 width-3 target 相等。
+完整 40 层验收产物复用原 W4/W5 主模型和上述 MTP 张量，组装过程不涉及量化。
+产物临时存放在 `/dev/shm/qwen4-mtp-real-40l.shiftr`，其中 MTP 对象共
+579,075,584 字节（约 552 MiB）。同一回归在 40 层 TP2 CUDA Graph、`k=2`
+配置下通过（1 项，51.55 秒），无新增 Xid（`203 → 203`）。Draft 与官方
+reference 的数值对照仍待验收。
+
+通过 `prepare_profiles` 和 `InferenceService.complete` 验证完整 40 层生成。
+同一产物、TP2 CUDA Graph、context 256、单请求贪心解码，每条生成 24 个 token。
+关闭 MTP 与 `k=1` 至 `k=5` 的输出 token 序列逐项一致，所有运行均无新增 Xid。
+
+提示词分别为 `Count from one to ten in English:` 和 `Explain why the sky appears blue in one paragraph.`。
+
+| Draft 深度 | 数数（token/s） | 接受 / 提议 | 天空（token/s） | 接受 / 提议 |
+| --- | ---: | ---: | ---: | ---: |
+| 关闭 | 43.82 | — | 54.02 | — |
+| 1 | 24.22 | 10 / 12 | 30.86 | 10 / 12 |
+| 2 | 21.38 | 11 / 22 | 26.68 | 12 / 20 |
+| 3 | 18.99 | 11 / 32 | 22.44 | 12 / 29 |
+| 4 | 17.06 | 11 / 42 | 19.45 | 12 / 38 |
+| 5 | 14.08 | 11 / 51 | 17.19 | 12 / 46 |
+
+上表采集于 Commit 重算接受前缀的版本，指标为 `decode_tokens_per_second`。
+这两条短请求中，`k=1` 的 MTP
+吞吐最高，为普通解码的 55% 和 57%。`k=2` 至 `k=5` 接受的 token 数相同，提议
+数量和验证开销随深度增加。
+
+优化后的 Verify 保存各候选前缀的 StateImage。Commit 恢复接受前缀对应的镜像，
+更新 host PLE token 历史与 frontier，复用验证期间写入的 KV。额外设备内存按
+每个 slot 的 `k + 1` 份 StateImage 计入预算。40 层 TP2 Graph 事务回归再次
+通过（52.31 秒，无新增 Xid）。同一 `k=2` 对照中，吞吐分别达到 35.36 和
+47.86 token/s，接受率与输出 token 序列一致。关闭 CUDA Graph 后，同一 TP2
+配置分别为 28.31 和 33.68 token/s，接受率和输出 token 序列保持一致，
+`tools/safe_run.sh` 记录无新增 Xid。该版本 Verify 仍执行逐 token 目标解码；2026-12-09 已改为整窗 `M=k+1` verify，见 PERF-04。
+同一 40 层 W4/W5 产物在单张 RTX 2080 Ti（22 GiB）、`k=2`、context 256、
+单请求配置下，模型权重预算要求 25,127,343,104 字节（23.40 GiB），可用
+22,831,955,968 字节（21.26 GiB）。加载在预算检查处退出，未进入生成；
+`tools/safe_run.sh` 记录无新增 Xid。优化后其余深度、hot embedding 对照和
+INT8/FP16 Draft 未测。
+
+使用真实四层产物在 TP1 eager 下对照同一序列的逐 token 和整窗前向。窗口固定
+为三个 token，起点分别为 4、5、6、7。四个窗口的第一行已有 logits 差异，
+全窗口最大绝对误差为 0.046875，12 行的 top-1 相同。第一行差异说明仅修复
+部分提交的前缀状态不足以通过逐 token 数值回归，还需定位随执行形状变化的
+算子差异。`tools/safe_run.sh` 记录无新增 Xid。
+
+保持三个 token 的主模型前向，只请求第一列 logits，使 LM head 单列执行。
+相对逐 token 基线，四个窗口首列的最大绝对误差仍分别为 0.03125、0.0390625、
+0.046875 和 0.02734375。单列和三列 LM head 的首列结果最多相差 0.0078125。
+因此主模型隐藏状态也需要逐层对照，单独统一 LM head 执行形状不足以消除偏差。
+`tools/safe_run.sh` 记录无新增 Xid（`203 → 203`）。
+
+### 40 层短窗口前向延迟
+
+使用完整 W4/W5 产物、双 RTX 2080 Ti、TP2 eager。每次先 prefill 16 个 token，
+再用同一序列执行宽度 1–8 的连续窗口。每个宽度和输出模式取五次 CUDA event
+计时的中位数，首轮丢弃。此处测量普通 `execute`，用于诊断整窗前向的成本。
+
+| 窗口 token 数 | 不计算 LM head（ms） | 首列 LM head（ms） | 全列 LM head（ms） |
+| ---: | ---: | ---: | ---: |
+| 1 | 13.70 | 20.88 | 18.43 |
+| 2 | 125.51 | 128.74 | 134.80 |
+| 3 | 128.83 | 130.58 | 138.64 |
+| 4 | 132.29 | 132.84 | 139.89 |
+| 5 | 133.84 | 134.79 | 139.65 |
+| 6 | 131.88 | 136.08 | 140.81 |
+| 7 | 134.68 | 138.83 | 142.29 |
+| 8 | 136.85 | 136.83 | 143.80 |
+
+跳变在 LM head 前已出现。宽度 2 的主模型前向是宽度 1 的 9.16 倍。
+宽度 3 的前向为 128.83 ms，约为三次宽度 1 的 3.13 倍。
+宽度 1 的两组 LM head 请求等价，其测量差异反映了组间波动。
+测试复用现有权重，无新增 Xid（`203 → 203`）。
+
+后续 kernel 归因确认跳变 100% 来自 SM75 的 BF16 GEMM 退化：`M=1` 走
+`gemvx`，`M>=2` 落到无 split-K 的 `magma_sgemmEx_kernel`，HC 的
+`N=4/256, K=8192` 在整个窗口只开 1–4 个 CTA。修复见
+[PERF-03-SMALL-M.md](PERF-03-SMALL-M.md)：`T<=8` 的 HC 与 2048 宽投影（含
+TP2 分片 `4096×2048`、`256×2048`）改用 weight-reuse SIMT，窗口内 MAGMA
+降到 0：
+
+| 窗口 token 数 | 修复前 no-head (ms) | 修复后 no-head (ms) |
+| ---: | ---: | ---: |
+| 1 | 13.70 | 11.11 |
+| 2 | 125.51 | 12.00 |
+| 3 | 128.83 | 13.40 |
+| 4 | 132.29 | 14.95 |
+| 8 | 136.85 | 20.29 |
+
+上文第 13 节的两张 MTP 端到端吞吐表采集于 PERF-03 之前。窗口修复后 target
+verify 前向从 128.83 ms 降到 13.40 ms（那时仍是逐行 verify）；改用整窗
+`M=k+1` 后，TP2 40 层 `k=2` 的 target pass 进一步降到约 19.5 ms。`tools/qwen4_mtp_bench.py`
+在 TP2 graph、24 token、3 轮中位数下重测（详见
+[PERF-03-MTP-THROUGHPUT.md](PERF-03-MTP-THROUGHPUT.md) 与
+[PERF-04-MTP-WINDOW-VERIFY.md](PERF-04-MTP-WINDOW-VERIFY.md)）：
+
+| 深度 | PERF-03 逐行 Count/Sky | PERF-04 整窗 Count/Sky |
+| ---: | ---: | ---: |
+| 1 | 58.00 / 64.05 | **60.73 / 78.74** |
+| 2 | 49.79 / 51.27 | **63.33 / 73.75** |
+| 3 | 40.05 / 44.09 | **60.40 / 59.84** |
+| 4 | 34.27 / 36.26 | **54.28 / 52.74** |
+| 5 | 29.44 / 30.98 | **52.44 / 46.34** |
+
+关闭 MTP 基线为 64.50/78.01。整窗后 `k=1`/`k=2` 已基本与基线持平（Count
+94%–98%，Sky 95%–101%）；64-token 复核中 `k=2` 为 73.97/74.05 tok/s，
+与关闭 MTP 的 73.18/77.28 基本持平。

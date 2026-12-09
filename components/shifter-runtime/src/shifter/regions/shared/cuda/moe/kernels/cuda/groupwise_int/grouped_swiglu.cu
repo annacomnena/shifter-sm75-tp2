@@ -53,7 +53,7 @@ void launch_grouped_swiglu(const Tensor& x, const RoutedSwiGLUProfile& profile,
     const auto& group     = storage.groups;
     auto* values = static_cast<__nv_bfloat16*>(storage.grouped_io);
     if(shifted_channel(profile.ffn.gate_up_type)) {
-        channel_group_products(x,profile,experts,storage,execution);
+        channel_group_products(x,profile,experts,storage,execution,plan.tile_columns);
         const auto reduce=[&](auto output){reduce_assignments<S><<<x.ne[1],256,0,stream>>>(values,group.inverse,static_cast<const float*>(routes.coefficients.data),output,group.info);};
         if(shared) {
             reduce(FloatContribution{storage.routed_sum});

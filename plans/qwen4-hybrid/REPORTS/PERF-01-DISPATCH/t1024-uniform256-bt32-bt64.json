@@ -1,0 +1,121 @@
+{
+  "active_experts": 256,
+  "allocated_expert_capacity": 256,
+  "bank": "synthetic_affine_all_experts",
+  "bt32": {
+    "active_jobs": 256,
+    "allocator_job_slot_utilization": 0.5,
+    "allocator_job_slots": 512,
+    "gpu_median_ms": 4.079775810241699,
+    "gpu_min_ms": 4.068831920623779,
+    "gpu_ms": [
+      4.0905280113220215,
+      4.08355188369751,
+      4.079775810241699,
+      4.076479911804199,
+      4.068831920623779
+    ],
+    "job_max": 32,
+    "job_median": 32.0,
+    "job_min": 32,
+    "measured_rounds": 5,
+    "packed_slots": 256,
+    "padded_compute_slots": 8192,
+    "padding_utilization": 1.0,
+    "scan_jobs": 256,
+    "wall_median_ms": 4.098617,
+    "wall_ms": [
+      4.104458,
+      4.098617,
+      4.110787,
+      4.09486,
+      4.08712
+    ],
+    "warmups": 2,
+    "workspace_capacity_bytes": 56989184,
+    "workspace_peak_bytes": 56989184
+  },
+  "bt32_checksum": -9472798,
+  "bt64": {
+    "active_jobs": 256,
+    "allocator_job_slot_utilization": 0.6666666666666666,
+    "allocator_job_slots": 384,
+    "gpu_median_ms": 5.064703941345215,
+    "gpu_min_ms": 5.052127838134766,
+    "gpu_ms": [
+      5.066751956939697,
+      5.052127838134766,
+      5.064703941345215,
+      5.055263996124268,
+      6.359744071960449
+    ],
+    "job_max": 32,
+    "job_median": 32.0,
+    "job_min": 32,
+    "measured_rounds": 5,
+    "packed_slots": 256,
+    "padded_compute_slots": 16384,
+    "padding_utilization": 0.5,
+    "scan_jobs": 256,
+    "wall_median_ms": 5.0808,
+    "wall_ms": [
+      5.084604,
+      5.067153,
+      5.0808,
+      5.077174,
+      6.70438
+    ],
+    "warmups": 2,
+    "workspace_capacity_bytes": 56988160,
+    "workspace_peak_bytes": 56988160
+  },
+  "bt64_checksum": -9472798,
+  "case": "T1024_8topk_uniform256_All",
+  "coverage": "All_subset_only_no_EP_index_or_absent_expert",
+  "entry": "production_grouped_chain_manual",
+  "excluded": "router_selection_and_shared_expert",
+  "expert_payload_bytes": 1857536,
+  "experts": 256,
+  "format": "W4GU_A8_W5Down_A8",
+  "full_payload_bytes": 475529216,
+  "layout_contract": {
+    "32": {
+      "allocator_job_slots": 512,
+      "builder_bytes": 56989184,
+      "builder_minus_production_query_bytes": 1024,
+      "grouping_bytes": 300300
+    },
+    "64": {
+      "allocator_job_slots": 384,
+      "builder_bytes": 56988160,
+      "builder_minus_production_query_bytes": 0,
+      "grouping_bytes": 299276
+    },
+    "forced_plan_scratch": "each tile owns scratch sized by its complete grouped plan",
+    "production_columns": 64,
+    "production_query_bytes": 56988160,
+    "production_tile_columns": 0,
+    "query_scope": "T1024_All_FP32_Write_production_plan_only",
+    "scale_contract": "input K scales uniform across each expert's output panels",
+    "tokens": 1024
+  },
+  "max_abs": 0.0,
+  "max_assignments_per_expert": 32,
+  "pair_order": [
+    "BT32_BT64",
+    "BT64_BT32",
+    "BT32_BT64",
+    "BT64_BT32",
+    "BT32_BT64"
+  ],
+  "relative_l2": 0.0,
+  "schedule_equivalence_limit": 0.002,
+  "schema": "shifter.moe_dispatch_bench.v1",
+  "selected_assignments": 8192,
+  "semantic_scope": "BT32_BT64_relative_schedule_equivalence_only",
+  "timing_note": "CUDA events bracket each complete manual grouped launch sequence; AB/BA paired, warmups/setup/upload excluded, wall time separate",
+  "tokens": 1024,
+  "top_k": 8,
+  "unique_routed_payload_bytes": 475529216,
+  "unique_routed_payload_bytes_scope": "selected_distinct_plane_lower_bound_not_observed_traffic"
+}

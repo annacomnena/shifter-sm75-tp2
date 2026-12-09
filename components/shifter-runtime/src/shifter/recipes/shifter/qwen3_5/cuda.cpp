@@ -10,6 +10,8 @@
 #include "shifter/native/include/shifter_native/ops/projection_phase.h"
 #include "shifter/native/include/shifter_native/ops/sequence.h"
 #include "shifter/native/include/shifter_native/ops/indexing.h"
+#include "shifter/native/include/shifter_native/ops/qsa_indexer.h"
+#include "shifter/native/include/shifter_native/ops/ple.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/linear.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/mtp.h"
 #include "shifter/recipes/shifter/qwen3_5/native/execution/profile.h"
@@ -46,6 +48,7 @@ DeviceBuffer shi4_three_prepare(const Weight &, cudaStream_t);
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <string_view>
 #include <thread>
@@ -211,6 +214,10 @@ struct RankEngine {
     Transaction transaction = Transaction::Idle;
     int transaction_slot = -1, verification_width = 0, verification_valid = 0;
     bool verifying = false;
+    bool qsa_trace_ = false;
+    std::vector<std::vector<std::int32_t>> qsa_trace_selections_;
+    bool layer_trace_ = false;
+    std::vector<std::vector<std::uint16_t>> layer_trace_values_;
     bool graphs;
     bool protect;
     const bool protect_int8_query;
@@ -221,13 +228,36 @@ struct RankEngine {
     std::map<std::tuple<int, int, bool>, DecodeGraphExecutable> batch_draft_graphs;
     std::vector<int> transaction_slots;
     std::vector<bool> transaction_pending;
+    std::vector<std::vector<int>> verification_tokens;
+    DeviceBuffer verification_image;
+    DeviceBuffer verification_prefix_images;
+    DeviceBuffer qsa_verify_records;
+    DeviceBuffer ple_verify_records;
+    DeviceBuffer draft_indexer_snapshots;
     int verification_batch = 1;
+    bool verification_parallel = false;
+    int qsa_record_row = 0, qsa_record_layers = 0;
     std::map<std::tuple<int, bool, bool>, DecodeGraphExecutable> batch_commit_graphs;
     std::size_t graph_oom_fallbacks = 0, tiled_expert_weights = 0, tiled_dense_weights = 0;
     std::size_t available_preparation_bytes = 0;
     std::size_t packed_balanced_scratch = 0;
     std::size_t head_activation_bindings = 0, a4_outlier_bindings = 0, a4_affine_bindings = 0;
     size_t align(size_t n) { return (n + 255) & ~size_t(255); }
+    bool qwen4_mtp() const { return depth && profile->config.text.indexer.has_value(); }
+    void capture_draft_indexer(int slot) {
+        if (!qwen4_mtp()) return;
+        const auto& images = resources->state_images;
+        const auto bytes = images.mtp_indexer_snapshot_bytes();
+        images.capture_mtp_indexer(int64_t(slot * image_bytes),
+            draft_indexer_snapshots.span().subspan(slot * bytes, bytes), device.execution_view());
+    }
+    void restore_draft_indexer(int slot) {
+        if (!qwen4_mtp()) return;
+        const auto& images = resources->state_images;
+        const auto bytes = images.mtp_indexer_snapshot_bytes();
+        images.restore_mtp_indexer(images.mtp_indexer_snapshot(), int64_t(slot * image_bytes),
+            draft_indexer_snapshots.span().subspan(slot * bytes, bytes), device.execution_view());
+    }
     void require() {
         if (closed)
             throw std::runtime_error("batch program is closed");
@@ -239,7 +269,7 @@ struct RankEngine {
     template<class Key, class Operation>
     void run_graph(std::map<Key, DecodeGraphExecutable> &cache, const Key &key,
                    const Operation &operation) {
-        if (!graphs) {
+        if (!graphs || qsa_trace_) {
             operation();
             return;
         }
@@ -261,6 +291,14 @@ struct RankEngine {
     Tensor packed(const Tensor &t, std::initializer_list<int> shape) {
         return Tensor({t.data, t.bytes(), t.device}, t.dtype, shape);
     }
+    int cond_hidden_dim() const {
+        return profile->config.text.hyper_connection
+                   ? int(profile->config.text.hyper_connection->count) * hidden
+                   : hidden;
+    }
+    Tensor conditioning_source(const q::FrameInputView &view) const {
+        return view.conditioning_hidden.data ? view.conditioning_hidden : view.hidden;
+    }
     q::execution::MtpExecutionView mtp_view() {
         return {*parameters,
                 resources->work,
@@ -268,35 +306,43 @@ struct RankEngine {
                 resources->decoder.mtp_cache()->batch_layer_view(0),
                 optimized_proposal ? ProposalHead::Optimized : ProposalHead::Full,
                 &regions,
-                tp_p2p.enabled() ? &tp_p2p : nullptr};
+                tp_p2p.enabled() ? &tp_p2p : nullptr,
+                resources->decoder.mtp_indexer_cache(),
+                &resources->state_images,
+                0};
     }
-    void history(int count, int slot, int skip, int row = 0, int batch = 1) {
+    void history(int count, int slot, int skip, int row = 0, int batch = 1,
+                 Tensor prefix = {}) {
         const int width = count - skip;
         if (!width)
             return;
+        const int cond_h = cond_hidden_dim();
         auto &r = *resources;
         auto &f = r.frame;
         auto &m = *f.mtp;
         auto whole = f.input_view(count, batch);
+        auto cond_whole = conditioning_source(whole);
         auto input = q::FrameInputView{
             whole.ids.slice(1, row, 1).view({count, 1}),
             whole.cache_positions.slice(1, row, 1).view({count, 1}),
-            whole.rope_positions, whole.hidden.slice(2, row, 1)};
+            whole.rope_positions,
+            whole.hidden.slice(2, row, 1),
+            cond_whole.slice(2, row, 1)};
         auto input_rope = whole.rope_positions.view({count, batch, 3}).slice(1, row, 1).permute({0, 2, 1, 3});
-        auto h = packed(m.history_conditioning, {hidden, width, 1});
+        auto h = packed(m.history_conditioning, {cond_h, width, 1});
         auto ids = packed(m.history_ids, {width, 1});
         auto positions = packed(m.history_positions, {width, 1});
         auto rope = packed(m.history_rope_positions, {width, 3});
         auto lengths = m.history_columns.slice(0, 0, 1);
         auto previous = r.state_images.continuation_hidden(int64_t(slot * image_bytes));
         ops::prepare_causal_pairs(
-            {input.hidden.view({hidden, count, 1}),
-             previous.view({hidden, 1}),
+            {input.conditioning_hidden.view({cond_h, count, 1}),
+             previous.view({cond_h, 1}),
              input.ids,
              input.cache_positions,
              input_rope,
              f.previous_rope.view({slots, 3}).slice(0, 0, 1).permute({1, 0, 2, 3}),
-             f.valid_columns.slice(0, row, 1),
+             prefix.data ? prefix : f.valid_columns.slice(0, row, 1),
              f.history_skip.slice(0, row, 1),
              {}},
             {h, ids, positions, lengths, rope.view({width, 1, 3}).permute({0, 2, 1, 3})},
@@ -304,11 +350,13 @@ struct RankEngine {
         r.work.reset();
         q::execution::mtp_history(
             mtp_view(),
-            {ids, h, positions, rope, lengths, f.backend_table_rows.slice(0, row, 1), nullptr},
+            {ids, h, positions, rope, lengths, f.backend_table_rows.slice(0, row, 1), nullptr,
+             f.state_destination_offsets.slice(0, row, 1)},
             {0, uint32_t(width)});
     }
     void publish_hidden(int count, int slot) {
-        const auto from = resources->frame.input_view(count, 1).hidden.slice(1, count - 1, 1);
+        const auto from =
+            conditioning_source(resources->frame.input_view(count, 1)).slice(1, count - 1, 1);
         const auto to = resources->state_images.continuation_hidden(int64_t(slot * image_bytes));
         CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, to.bytes(), cudaMemcpyDeviceToDevice,
                                    device.stream()));
@@ -380,8 +428,12 @@ struct RankEngine {
                                                      DType::BF16,
                                                      {ple_table->embed_dim(), count, batch}))
                       : std::nullopt};
+        // Qwen4 batch-1 whole-window verification records GDN/PLE transitions instead of
+        // mutating the live state, then folds exactly the accepted prefix during commit.
+        const bool replay_verify =
+            verifying && (!qwen4_mtp() || (batch == 1 && count > 1));
         q::execution::TextStateUpdate update =
-            verifying
+            replay_verify
                 ? q::execution::TextStateUpdate{q::execution::ReplayRecords{
                       *r.replay_records, fold_previous ? &*previous_replay : nullptr,
                       fold_previous ? f.commit_destination_offsets.slice(0, 0, batch) : Tensor{},
@@ -392,10 +444,38 @@ struct RankEngine {
         {
             const auto& bindings = verify_a4 && (shi4_verifier_a4_gate_up || shi4_verifier_a4_down)
                 ? static_a4_verifier_regions : regions;
-            q::execution::TextRun run({*parameters, r.work, device.execution_view(),
-                                       r.decoder.text_kv, r.state_images.linear(), &bindings,
-                                       tp_p2p.enabled() ? &tp_p2p : nullptr, &r.state_images},
-                                      inputs, update, attention_envelope(), input.hidden);
+            if (qsa_trace_ && tp_rank == 0) qsa_trace_selections_.clear();
+            q::execution::TextExecutionView text_view{
+                *parameters, r.work, device.execution_view(), r.decoder.text_kv,
+                r.state_images.linear(), &bindings, tp_p2p.enabled() ? &tp_p2p : nullptr,
+                &r.state_images, r.decoder.indexer_cache(),
+                (qsa_trace_ && tp_rank == 0) ? &qsa_trace_selections_ : nullptr,
+                nullptr, Tensor{}, Tensor{},
+                input.conditioning_hidden.data
+                    ? packed(input.conditioning_hidden, {cond_hidden_dim(), count * batch})
+                    : Tensor{}};
+            if (qwen4_mtp() && verifying && batch == 1 && count > 1 && qsa_verify_records.size()) {
+                text_view.qsa_records = Tensor(
+                    qsa_verify_records.span(), DType::BF16,
+                    {qsa_record_row, count, qsa_record_layers});
+                if (!ple_verify_records.size() &&
+                    std::any_of(parameters->text.layers.begin(), parameters->text.layers.end(),
+                                [](const auto& layer) { return bool(layer.ple); })) {
+                    ple_verify_records = DeviceBuffer(
+                        device.device(), size_t(cond_hidden_dim()) * size_t(depth + 1) *
+                                               sizeof(std::uint16_t));
+                }
+                if (ple_verify_records.size())
+                    text_view.ple_records = Tensor(
+                        ple_verify_records.span(), DType::BF16,
+                        {cond_hidden_dim(), count, 1});
+            }
+            if (layer_trace_ && tp_rank == 0) {
+                layer_trace_values_.clear();
+                text_view.layer_trace = &layer_trace_values_;
+            }
+            q::execution::TextRun run(text_view, inputs, update, attention_envelope(),
+                                      input.hidden);
             run.execute();
         }
         if (depth && !verifying) {
@@ -441,6 +521,8 @@ struct RankEngine {
         if (selected != available && selected != q4_available)
             throw std::invalid_argument("unsupported or incomplete native region composition");
         regions = q::execution::RegionBindings{};
+        if (selected == q4_available)
+            regions.ple_gate = &ops::ple_gate;
         if (selected_kernels.contains(moe_experts_pin))
             regions.routed = &models::moe::execute_per_token;
         selected_regions = selected;
@@ -582,7 +664,19 @@ struct RankEngine {
         const size_t mtp_start = kv_offset + slots * slot_kv_bytes;
         const size_t mtp_slot_bytes =
             depth ? ((context + 63) / 64) * plan->persistent.decoder.mtp_kv->pages.page_bytes : 0;
-        plan->persistent.context_bytes = mtp_start + slots * mtp_slot_bytes;
+        const size_t indexer_start = mtp_start + slots * mtp_slot_bytes;
+        const auto& idx_layout = plan->persistent.decoder.indexer_kv;
+        const size_t indexer_pages =
+            idx_layout ? ((idx_layout->max_context + 63) / 64) : 0;
+        const size_t indexer_page_bytes = idx_layout ? idx_layout->pages.page_bytes : 0;
+        const size_t indexer_slot_bytes = indexer_pages * indexer_page_bytes;
+        const auto& mtp_idx_layout = plan->persistent.decoder.mtp_indexer_kv;
+        const size_t mtp_indexer_start = indexer_start + slots * indexer_slot_bytes;
+        const size_t mtp_indexer_pages =
+            mtp_idx_layout ? ((mtp_idx_layout->max_context + 63) / 64) : 0;
+        const size_t mtp_indexer_page_bytes = mtp_idx_layout ? mtp_idx_layout->pages.page_bytes : 0;
+        const size_t mtp_indexer_slot_bytes = mtp_indexer_pages * mtp_indexer_page_bytes;
+        plan->persistent.context_bytes = mtp_indexer_start + slots * mtp_indexer_slot_bytes;
         const size_t output_bytes = size_t(max_outputs) *
             (size_t(profile->config.text.vocab_size) + profile->config.text.hidden_size) * 2;
         // The TP communication slots are sized by the same max_tp_tokens the
@@ -597,8 +691,19 @@ struct RankEngine {
             ? std::size_t(2) * std::size_t(profile->config.text.hidden_size) *
                   std::size_t(max_tp_tokens) * 2
             : 0;
+        const auto draft_snapshot_bytes = [&] {
+            if (!qwen4_mtp()) return std::size_t{0};
+            const auto& state = plan->persistent.state_images;
+            std::size_t bytes = 0;
+            for (auto field : {state.mtp_indexer_tail, state.mtp_indexer_tail_rotation,
+                               state.mtp_indexer_tail_count, state.mtp_indexer_committed_groups})
+                bytes += state.images.fields.at(field.value().index).tensor.region.bytes;
+            return bytes * slots;
+        }();
         const auto base_bytes = plan->persistent.bytes + plan->persistent.context_bytes +
-                                plan->workspace.capacity + output_bytes + tp_slot_bytes;
+                                plan->workspace.capacity + output_bytes + tp_slot_bytes +
+                                (qwen4_mtp() ? image_bytes * (1 + size_t(slots) * (depth + 1)) +
+                                                   draft_snapshot_bytes : 0);
         check_budget(base_bytes, depth ? "request state, workspace, TP slots and MTP"
                                        : "request state, workspace and TP slots");
         const auto available = budget.allocation_available(device_memory_snapshot(device.device()));
@@ -670,6 +775,25 @@ struct RankEngine {
             }
         }
         resources = std::make_unique<q::Resources>(device, plan->persistent, plan->workspace);
+        if (qwen4_mtp()) {
+            verification_image = DeviceBuffer(device.device(), image_bytes);
+            verification_prefix_images = DeviceBuffer(
+                device.device(), image_bytes * size_t(slots) * (depth + 1));
+            const auto& cfg = profile->config.text;
+            qsa_record_row = int(cfg.indexer->head_dim) +
+                             int(cfg.rope_parameters->rotary_dim) * 2;
+            qsa_record_layers = int(parameters->text.layers.size());
+            qsa_verify_records = DeviceBuffer(
+                device.device(), size_t(qsa_record_row) * size_t(depth + 1) *
+                                       size_t(qsa_record_layers) * sizeof(std::uint16_t));
+            // Allocated eagerly: a lazy allocation inside the first captured graph
+            // is illegal even when this model has no PLE layer.
+            const int wide = profile->config.text.hidden_size * (cfg.hyper_connection
+                ? int(cfg.hyper_connection->count) : 1);
+            ple_verify_records = DeviceBuffer(
+                device.device(), size_t(wide) * size_t(depth + 1) * sizeof(std::uint16_t));
+            draft_indexer_snapshots = DeviceBuffer(device.device(), draft_snapshot_bytes);
+        }
         if (deferred_replay && device.compute_capability() >= 80 && depth == 3 && slots == 8 &&
             resources->replay_records) {
             const auto& spec = resources->replay_records->spec;
@@ -724,6 +848,28 @@ struct RankEngine {
                     device.execution_view());
                 device.synchronize();
             }
+            if (auto* idx_cache = resources->decoder.indexer_cache()) {
+                std::vector<int64_t> idx_offsets(indexer_pages);
+                for (size_t page = 0; page < idx_offsets.size(); ++page)
+                    idx_offsets[page] =
+                        int64_t(indexer_start + s * indexer_slot_bytes + page * indexer_page_bytes);
+                idx_cache->tables().publish(
+                    s, 0, idx_offsets,
+                    resources->frame.host_storage.span().subspan(0, idx_offsets.size() * 8),
+                    device.execution_view());
+                device.synchronize();
+            }
+            if (auto* idx_cache = resources->decoder.mtp_indexer_cache()) {
+                std::vector<int64_t> idx_offsets(mtp_indexer_pages);
+                for (size_t page = 0; page < idx_offsets.size(); ++page)
+                    idx_offsets[page] = int64_t(mtp_indexer_start + s * mtp_indexer_slot_bytes +
+                                                page * mtp_indexer_page_bytes);
+                idx_cache->tables().publish(
+                    s, 0, idx_offsets,
+                    resources->frame.host_storage.span().subspan(0, idx_offsets.size() * 8),
+                    device.execution_view());
+                device.synchronize();
+            }
         }
         if (profile->config.text.ple) {
             if (!ple_table) {
@@ -766,10 +912,10 @@ struct RankEngine {
     }
     Scores execute(const std::vector<int> &ids, const std::vector<int> &positions, int slot,
                    const std::vector<int> &outputs, bool padded_scores = false,
-                   std::uintptr_t device_output = 0) {
+                   std::uintptr_t device_output = 0, bool committing = false) {
         require();
         int count = int(ids.size());
-        if (transaction != Transaction::Idle && !verifying)
+        if (transaction != Transaction::Idle && !verifying && !committing)
             throw std::logic_error("a speculative transaction is pending");
         if (slot < 0 || slot >= slots || !leased[slot] || !count || count > chunk ||
             positions.size() != ids.size() || outputs.size() > size_t(max_outputs))
@@ -916,7 +1062,7 @@ struct RankEngine {
         std::vector<uint16_t> host(copy_host ? size_t(batch * valid) * vocab : 0);
         try {
             const bool fold_previous = replay_commit_pending && record && batch == slots &&
-                width == 4 && valid == 4;
+                width == 4 && valid == 4 && !qwen4_mtp();
             if (!fold_previous) flush_deferred_replay();
             auto &f = resources->frame;
             auto input = f.input_view(width, batch);
@@ -1555,9 +1701,11 @@ struct RankEngine {
             auto &r = *resources;
             auto &f = r.frame;
             auto &m = *f.mtp;
+            const int cond_h = cond_hidden_dim();
             *f.host_ingress = {};
             f.host_ingress->anchors[0] = pending;
             f.host_ingress->backend_table_rows[0] = slot;
+            f.host_ingress->state_destination_offsets[0] = int64_t(slot * image_bytes);
             // Every proposal position is known before dispatch. Stage the complete
             // ingress once so graph replay requires no per-step metadata copies.
             for (int step = 0; step < std::max(count, 1); ++step) {
@@ -1570,36 +1718,44 @@ struct RankEngine {
                                        cudaMemcpyHostToDevice, device.stream()));
             auto &timing = draft_events;
             CUDA_CHECK(cudaEventRecord(timing.start, device.stream()));
+            capture_draft_indexer(slot);
             for (int step = 0; step < std::max(count, 1); ++step) {
                 auto input = m.step_view(step, 1);
                 auto ids = step == 0 ? f.anchors.slice(0, 0, 1) : m.step_view(step - 1, 1).ids;
                 auto previous =
                     step == 0 ? r.state_images.continuation_hidden(int64_t(slot * image_bytes))
-                              : packed(step % 2 ? m.ar_hidden : m.next_hidden, {hidden, 1});
-                auto next = packed(step % 2 ? m.next_hidden : m.ar_hidden, {hidden, 1, 1});
+                              : packed(step % 2 ? m.ar_hidden : m.next_hidden, {cond_h, 1});
+                auto next = packed(step % 2 ? m.next_hidden : m.ar_hidden, {cond_h, 1, 1});
+                auto prop_h = packed(m.proposal_hidden, {hidden, 1});
                 auto operation = [&] {
                     r.work.reset();
                     q::execution::mtp_forward(mtp_view(),
-                                              {ids.view({1, 1}), previous.view({hidden, 1, 1}),
+                                              {ids.view({1, 1}), previous.view({cond_h, 1, 1}),
                                                input.positions.view({1, 1}), input.rope_positions,
                                                input.valid_columns,
-                                               f.backend_table_rows.slice(0, 0, 1), nullptr},
-                                              attention_envelope(), next);
+                                               f.backend_table_rows.slice(0, 0, 1), nullptr,
+                                               f.state_destination_offsets.slice(0, 0, 1)},
+                                              attention_envelope(), next,
+                                              cond_h != hidden ? &prop_h : nullptr);
                     if (count) {
                         auto proposal_logits = m.proposal_logits.slice(1, 0, 1);
-                        q::execution::mtp_propose(mtp_view(), next.view({hidden, 1}), proposal_logits, input.ids);
+                        q::execution::mtp_propose(mtp_view(),
+                                                  cond_h != hidden ? prop_h : next.view({hidden, 1}),
+                                                  proposal_logits, input.ids);
                     }
                 };
                 const int key = 16 * slot + 2 * step + int(count > 0);
                 run_graph(draft_graphs, key, operation);
             }
+            restore_draft_indexer(slot);
             CUDA_CHECK(cudaEventRecord(timing.end, device.stream()));
-            std::vector<int> gathered(skip_host_readback ? 0 : size_t(slots) * count);
-            if (count && !skip_host_readback)
+            const bool read_proposals = !skip_host_readback || qwen4_mtp();
+            std::vector<int> gathered(read_proposals ? size_t(slots) * count : 0);
+            if (count && read_proposals)
                 CUDA_CHECK(cudaMemcpyAsync(gathered.data(), m.drafts.data, gathered.size() * sizeof(int),
                                            cudaMemcpyDeviceToHost, device.stream()));
             device.synchronize();
-            if (!skip_host_readback) {
+            if (read_proposals) {
                 for (int step = 0; step < count; ++step) result[step] = gathered[step * slots];
             }
             float ms = 0;
@@ -1641,11 +1797,13 @@ struct RankEngine {
             auto &r = *resources;
             auto &f = r.frame;
             auto &m = *f.mtp;
+            const int cond_h = cond_hidden_dim();
             *f.host_ingress = {};
-            auto base = packed(m.base_conditioning, {hidden, 1, batch});
+            auto base = packed(m.base_conditioning, {cond_h, 1, batch});
             for (int row = 0; row < batch; ++row) {
                 f.host_ingress->anchors[row] = pending[row];
                 f.host_ingress->backend_table_rows[row] = row_slots[row];
+                f.host_ingress->state_destination_offsets[row] = int64_t(row_slots[row] * image_bytes);
                 auto from = r.state_images.continuation_hidden(int64_t(row_slots[row] * image_bytes));
                 auto to = base.slice(2, row, 1);
                 CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(), cudaMemcpyDeviceToDevice, device.stream()));
@@ -1664,25 +1822,31 @@ struct RankEngine {
             CUDA_CHECK(cudaMemcpyAsync(f.ingress.data, f.host_ingress, sizeof(q::FrameIngress),
                                        cudaMemcpyHostToDevice, device.stream()));
             CUDA_CHECK(cudaEventRecord(draft_events.start, device.stream()));
+            for (int slot : row_slots) capture_draft_indexer(slot);
             for (int step = 0; step < std::max(count, 1); ++step) {
                 auto input = m.step_view(step, batch);
                 auto ids = step == 0 ? f.anchors.slice(0, 0, batch) : m.step_view(step - 1, batch).ids;
-                auto previous = step == 0 ? base : packed(step % 2 ? m.ar_hidden : m.next_hidden, {hidden, 1, batch});
-                auto next = packed(step % 2 ? m.next_hidden : m.ar_hidden, {hidden, 1, batch});
+                auto previous = step == 0 ? base : packed(step % 2 ? m.ar_hidden : m.next_hidden, {cond_h, 1, batch});
+                auto next = packed(step % 2 ? m.next_hidden : m.ar_hidden, {cond_h, 1, batch});
+                auto prop_h = packed(m.proposal_hidden, {hidden, batch});
                 auto operation = [&] {
                     r.work.reset();
                     q::execution::mtp_forward(mtp_view(),
                         {ids.view({1, batch}), previous, input.positions.view({1, batch}),
-                         input.rope_positions, input.valid_columns, f.backend_table_rows.slice(0, 0, batch), nullptr},
-                        attention_envelope(), next);
+                         input.rope_positions, input.valid_columns, f.backend_table_rows.slice(0, 0, batch), nullptr,
+                         f.state_destination_offsets.slice(0, 0, batch)},
+                        attention_envelope(), next, cond_h != hidden ? &prop_h : nullptr);
                     if (count) {
                         auto proposal_logits = m.proposal_logits.slice(1, 0, batch);
-                        q::execution::mtp_propose(mtp_view(), next.view({hidden, batch}), proposal_logits, input.ids);
+                        q::execution::mtp_propose(mtp_view(),
+                                                  cond_h != hidden ? prop_h : next.view({hidden, batch}),
+                                                  proposal_logits, input.ids);
                     }
                 };
                 const auto key = std::tuple{batch, step, count > 0};
                 run_graph(batch_draft_graphs, key, operation);
             }
+            for (int slot : row_slots) restore_draft_indexer(slot);
             CUDA_CHECK(cudaEventRecord(draft_events.end, device.stream()));
             if (resident) {
                 if (!skip_host_readback) {
@@ -1697,12 +1861,13 @@ struct RankEngine {
                 transaction_pending.assign(batch, true);
                 return result;
             }
-            std::vector<int> gathered(skip_host_readback ? 0 : size_t(slots) * count);
-            if (count && !skip_host_readback)
+            const bool read_proposals = !skip_host_readback || qwen4_mtp();
+            std::vector<int> gathered(read_proposals ? size_t(slots) * count : 0);
+            if (count && read_proposals)
                 CUDA_CHECK(cudaMemcpyAsync(gathered.data(), m.drafts.data, gathered.size() * sizeof(int),
                                            cudaMemcpyDeviceToHost, device.stream()));
             device.synchronize();
-            if (!skip_host_readback) {
+            if (read_proposals) {
                 for (int row = 0; row < batch; ++row)
                     for (int step = 0; step < count; ++step) result[row][step] = gathered[step * slots + row];
             }
@@ -1728,7 +1893,7 @@ struct RankEngine {
             if (attr.type != cudaMemoryTypeDevice || attr.device != device.device().index())
                 throw std::invalid_argument("score output must belong to the program device");
         }
-        const bool resident = count == depth;
+        const bool resident = count == depth && !qwen4_mtp();
         auto proposals = draft_batch(row_slots, pending, count, resident);
         std::vector<std::vector<int>> ids(row_slots.size());
         for (size_t row = 0; row < row_slots.size(); ++row) {
@@ -1746,6 +1911,42 @@ struct RankEngine {
         }
         return {std::move(proposals), std::move(scores)};
     }
+    Scores verify_qwen4_batch(const std::vector<int> &row_slots,
+                              const std::vector<std::vector<int>> &ids,
+                              std::uintptr_t device_output) {
+        if (row_slots.size() != 1 || ids.size() != 1 || ids[0].size() < 2)
+            throw std::invalid_argument("Qwen4 window verification requires one row");
+        const int slot = row_slots[0];
+        const int valid = int(ids[0].size());
+        const int width = depth + 1;
+        validate_qwen4_verify(slot, ids[0]);
+        const auto image = resources->state_images.storage().image(int64_t(slot * image_bytes));
+        CUDA_CHECK(cudaMemcpyAsync(verification_image.data(), image.data, image_bytes,
+                                   cudaMemcpyDeviceToDevice, device.stream()));
+        std::vector<int> tokens(static_cast<std::size_t>(width), ids[0].back());
+        std::vector<int> positions(static_cast<std::size_t>(width));
+        for (int j = 0; j < width; ++j) {
+            if (j < valid) tokens[j] = ids[0][j];
+            positions[j] = frontiers[slot] + std::min(j, valid - 1);
+        }
+        verification_tokens = ids;
+        verification_valid = valid;
+        verification_width = width;
+        verification_batch = 1;
+        verification_parallel = true;
+        verifying = true;
+        try {
+            auto result = execute_rectangular(tokens, positions, row_slots, width, valid,
+                                              true, device_output, false, std::nullopt);
+            verifying = false;
+            transaction = Transaction::Verified;
+            return result;
+        } catch (...) {
+            verifying = false;
+            quarantined = true;
+            throw;
+        }
+    }
     Scores verify_batch(const std::vector<int> &row_slots,
                         const std::vector<std::vector<int>> &ids, std::uintptr_t device_output, bool resident = false,
                         std::optional<std::uintptr_t> consumer = std::nullopt) {
@@ -1756,6 +1957,30 @@ struct RankEngine {
             batch < 1 || ids.size() != row_slots.size() || valid < 1 || valid > depth + 1 ||
             std::any_of(transaction_pending.begin(), transaction_pending.end(), [](bool v) { return !v; }))
             throw std::invalid_argument("invalid MTP batch verification");
+        if (qwen4_mtp()) {
+            if (batch == 1 && valid >= 2 && qsa_verify_records.size())
+                return verify_qwen4_batch(row_slots, ids, device_output);
+            verification_parallel = false;
+            Scores result;
+            for (std::size_t row = 0; row < row_slots.size(); ++row) {
+                if (ids[row].size() != size_t(valid))
+                    throw std::invalid_argument("MTP batch windows differ");
+                validate_qwen4_verify(row_slots[row], ids[row]);
+            }
+            for (std::size_t row = 0; row < row_slots.size(); ++row) {
+                const auto output = device_output ? device_output + row * valid * public_tokens * 2 : 0;
+                auto scores = verify_qwen4_row(row_slots[row], ids[row], output);
+                result.rows += scores.rows;
+                result.columns = scores.columns;
+                result.seconds += scores.seconds;
+                result.values.insert(result.values.end(), scores.values.begin(), scores.values.end());
+            }
+            verification_tokens = ids;
+            verification_valid = valid;
+            verification_batch = batch;
+            transaction = Transaction::Verified;
+            return result;
+        }
         std::vector<int> tokens, positions;
         for (int row = 0; row < batch; ++row) {
             if (ids[row].size() != size_t(valid)) throw std::invalid_argument("MTP batch windows differ");
@@ -1782,6 +2007,7 @@ struct RankEngine {
             slot != transaction_slot || ids.empty() ||
             ids.size() > size_t(depth + 1))
             throw std::invalid_argument("invalid MTP verification transaction");
+        if (qwen4_mtp()) return verify_batch({slot}, {ids}, device_output);
         verification_valid = int(ids.size());
         verification_width = depth + 1;
         verification_batch = 1;
@@ -1802,6 +2028,170 @@ struct RankEngine {
             verifying = false;
             throw;
         }
+    }
+    void validate_qwen4_verify(int slot, const std::vector<int>& ids) const {
+        if (frontiers[slot] + int(ids.size()) > context ||
+            std::any_of(ids.begin(), ids.end(), [&](int id) { return id < 0 || id >= public_tokens; }))
+            throw std::invalid_argument("invalid Qwen4 MTP verification tokens");
+    }
+    void* qwen4_prefix_image(int slot, int count) {
+        const auto index = size_t(slot) * (depth + 1) + count - 1;
+        return verification_prefix_images.span().subspan(index * image_bytes, image_bytes).data;
+    }
+    Scores verify_qwen4_row(int slot, const std::vector<int>& ids, std::uintptr_t output) {
+        const int frontier = frontiers[slot];
+        const auto image = resources->state_images.storage().image(int64_t(slot * image_bytes));
+        std::vector<int32_t> saved_tokens;
+        if (ple_table) {
+            const auto first = ple_slot_tokens[slot].begin() + frontier;
+            saved_tokens.assign(first, first + ids.size());
+        }
+        CUDA_CHECK(cudaMemcpyAsync(verification_image.data(), image.data, image_bytes,
+                                   cudaMemcpyDeviceToDevice, device.stream()));
+        const auto restore_host = [&] {
+            frontiers[slot] = frontier;
+            if (ple_table)
+                std::copy(saved_tokens.begin(), saved_tokens.end(),
+                          ple_slot_tokens[slot].begin() + frontier);
+        };
+        Scores result;
+        try {
+            for (std::size_t row = 0; row < ids.size(); ++row) {
+                const auto destination = output ? output + row * public_tokens * 2 : 0;
+                auto scores = execute({ids[row]}, {frontiers[slot]}, slot, {0}, false,
+                                      destination, true);
+                CUDA_CHECK(cudaMemcpyAsync(qwen4_prefix_image(slot, int(row) + 1), image.data,
+                                           image_bytes, cudaMemcpyDeviceToDevice, device.stream()));
+                result.rows += scores.rows;
+                result.columns = scores.columns;
+                result.seconds += scores.seconds;
+                result.values.insert(result.values.end(), scores.values.begin(), scores.values.end());
+            }
+            CUDA_CHECK(cudaMemcpyAsync(image.data, verification_image.data(), image_bytes,
+                                       cudaMemcpyDeviceToDevice, device.stream()));
+            device.synchronize();
+        } catch (...) {
+            restore_host();
+            quarantined = true;
+            throw;
+        }
+        restore_host();
+        return result;
+    }
+    void commit_qwen4_row(int row, int count) {
+        const int slot = transaction_slots[row];
+        const auto& ids = verification_tokens[row];
+        const auto image = resources->state_images.storage().image(int64_t(slot * image_bytes));
+        if (!verification_parallel) {
+            if (!count) return;
+            try {
+                CUDA_CHECK(cudaEventRecord(commit_events.start, device.stream()));
+                CUDA_CHECK(cudaMemcpyAsync(image.data, qwen4_prefix_image(slot, count), image_bytes,
+                                           cudaMemcpyDeviceToDevice, device.stream()));
+                CUDA_CHECK(cudaEventRecord(commit_events.end, device.stream()));
+                pending_commit_timing = true;
+                collect_commit_timing();
+            } catch (...) {
+                quarantined = true;
+                throw;
+            }
+            if (ple_table)
+                std::copy_n(ids.begin(), count, ple_slot_tokens[slot].begin() + frontiers[slot]);
+            frontiers[slot] += count;
+            return;
+        }
+
+        auto& r = *resources;
+        auto& f = r.frame;
+        const auto& cfg = profile->config.text;
+        const int frontier = frontiers[slot];
+        *f.host_commit = {};
+        f.host_commit->state_destination_offsets[0] = int64_t(slot * image_bytes);
+        f.host_commit->accepted_columns[0] = count;
+        f.host_commit->last_columns[0] = count - 1;
+        try {
+            CUDA_CHECK(cudaEventRecord(commit_events.start, device.stream()));
+            CUDA_CHECK(cudaMemcpyAsync(f.commit.data, f.host_commit, sizeof(q::FrameCommit),
+                                       cudaMemcpyHostToDevice, device.stream()));
+            if (count < verification_valid) {
+                // QSA wrote the window state into the live image. Restore the original
+                // prefix before replaying the accepted transitions.
+                CUDA_CHECK(cudaMemcpyAsync(image.data, verification_image.data(), image_bytes,
+                                           cudaMemcpyDeviceToDevice, device.stream()));
+            }
+            const Tensor offsets = f.state_source_offsets.slice(0, 0, 1);
+            const Tensor accepted = f.accepted_columns.slice(0, 0, 1);
+            if (count) {
+                if (!r.replay_fold) throw std::logic_error("Qwen4 MTP replay records are missing");
+                r.replay_fold->execute(offsets, offsets, accepted, device.execution_view());
+                int ple = 0;
+                for (const auto& block : parameters->text.layers) {
+                    if (!block.ple) continue;
+                    StateFieldView state = r.state_images.ple_conv(ple, offsets);
+                    Tensor records(ple_verify_records.span(), DType::BF16,
+                                   {cond_hidden_dim(), verification_width, 1});
+                    ops::ple_state_extract(
+                        ops::ConstPleConvStateView(state),
+                        ops::PleConvRecordReadView{records, accepted}, accepted,
+                        ops::PleConvStateView(state), device.execution_view());
+                    ++ple;
+                }
+                if (count < verification_valid) {
+                    if (!cfg.indexer) throw std::logic_error("Qwen4 indexer config is missing");
+                    const int head = int(cfg.indexer->head_dim);
+                    const int rot = int(cfg.rope_parameters->rotary_dim);
+                    for (std::size_t layer = 0; layer < parameters->text.layers.size(); ++layer) {
+                        const auto* attn = std::get_if<q::execution::AttentionParameters>(
+                            &parameters->text.layers[layer].mixer);
+                        if (!attn || !attn->index_qk_proj) continue;
+                        const int compact = int(cfg.compact_layer_indices[layer]);
+                        const std::size_t block_bytes =
+                            static_cast<std::size_t>(head + 2 * rot) *
+                            static_cast<std::size_t>(verification_width) * 2;
+                        const std::size_t layer_base =
+                            static_cast<std::size_t>(compact) * block_bytes;
+                        Tensor raw(static_cast<char*>(qsa_verify_records.data()) + layer_base,
+                                   device.device(), DType::BF16,
+                                   {head, verification_width, 1});
+                        Tensor angle(static_cast<char*>(qsa_verify_records.data()) +
+                                         layer_base + static_cast<std::size_t>(head) *
+                                         verification_width * 2,
+                                     device.device(), DType::BF16,
+                                     {2, rot, verification_width, 1});
+                        Tensor base_tokens = r.work.alloc(DType::I32, {1});
+                        ops::qsa_indexer_update_kv(
+                            raw, angle, accepted, f.backend_table_rows.slice(0, 0, 1),
+                            attn->index_k_norm, cfg.rms_norm_eps,
+                            r.state_images.indexer_tail(compact, offsets),
+                            r.state_images.indexer_tail(compact, offsets),
+                            r.state_images.indexer_tail_rotation(compact, offsets),
+                            r.state_images.indexer_tail_rotation(compact, offsets),
+                            r.state_images.indexer_tail_count(compact, offsets),
+                            r.state_images.indexer_tail_count(compact, offsets),
+                            r.state_images.indexer_committed_groups(compact, offsets),
+                            r.state_images.indexer_committed_groups(compact, offsets),
+                            r.decoder.indexer_cache()->batch_layer_view(compact), base_tokens,
+                            device.execution_view());
+                    }
+                }
+                // MTP history and the draft conditioning only consume the accepted prefix.
+                history(count, slot, 0, row, 1, accepted);
+                auto main = f.input_view(verification_width, 1);
+                auto main_cond = conditioning_source(main);
+                ops::scatter_batch_columns(
+                    main_cond, f.last_columns.slice(0, 0, 1),
+                    r.state_images.continuation_hidden(offsets), device.execution_view());
+            }
+            CUDA_CHECK(cudaEventRecord(commit_events.end, device.stream()));
+            pending_commit_timing = true;
+            collect_commit_timing();
+        } catch (...) {
+            quarantined = true;
+            throw;
+        }
+        if (count && ple_table)
+            std::copy_n(ids.begin(), count, ple_slot_tokens[slot].begin() + frontier);
+        frontiers[slot] += count;
     }
     bool begin_commit() {
         // A prior asynchronous commit owns its pinned metadata until this event.
@@ -1832,6 +2222,17 @@ struct RankEngine {
         if (transaction != Transaction::Verified || selected == transaction_slots.end() ||
             !transaction_pending[row] || count < 0 || count > verification_valid)
             throw std::invalid_argument("invalid MTP commit prefix");
+        if (qwen4_mtp()) {
+            commit_qwen4_row(row, count);
+            transaction_pending[row] = false;
+            if (std::none_of(transaction_pending.begin(), transaction_pending.end(), [](bool v) { return v; })) {
+                transaction = Transaction::Idle;
+                transaction_slot = -1;
+                verification_tokens.clear();
+                verification_parallel = false;
+            }
+            return;
+        }
         try {
             const bool overlap = begin_commit();
             auto &timing = commit_events;
@@ -1841,13 +2242,14 @@ struct RankEngine {
                 auto &f = r.frame;
                 f.host_ingress->valid_columns[row] = count;
                 f.host_ingress->history_skip[row] = 1;
+                f.host_ingress->state_destination_offsets[row] = int64_t(slot * image_bytes);
                 upload_commit_ingress(f.host_ingress, f.ingress.data, overlap);
                 auto operation = [&] {
                     std::vector<ops::GdnReplayFoldRow> rows(verification_batch, {0, 0, 0});
                     rows[row] = {int64_t(slot * image_bytes), int64_t(slot * image_bytes), count};
                     r.replay_fold->execute(rows, device.execution_view());
                     if (count > 1) history(verification_width, slot, 1, row, verification_batch);
-                    const auto from = f.input_view(verification_width, verification_batch).hidden
+                    const auto from = conditioning_source(f.input_view(verification_width, verification_batch))
                         .slice(2, row, 1).slice(1, count - 1, 1);
                     const auto to = r.state_images.continuation_hidden(int64_t(slot * image_bytes));
                     CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, to.bytes(),
@@ -1884,6 +2286,15 @@ struct RankEngine {
                 throw std::invalid_argument("invalid MTP batch prefix");
             repair |= counts[row] > 1;
         }
+        if (qwen4_mtp()) {
+            for (int row = 0; row < batch; ++row) commit_qwen4_row(row, counts[row]);
+            transaction = Transaction::Idle;
+            transaction_slot = -1;
+            verification_tokens.clear();
+            std::fill(transaction_pending.begin(), transaction_pending.end(), false);
+            verification_parallel = false;
+            return;
+        }
         try {
             const bool overlap = begin_commit();
             auto &r = *resources;
@@ -1897,29 +2308,32 @@ struct RankEngine {
                 f.host_commit->accepted_columns[row] = counts[row];
                 f.host_commit->last_columns[row] = counts[row] - 1;
                 f.host_ingress->history_skip[row] = 1;
+                f.host_ingress->state_destination_offsets[row] = int64_t(row_slots[row] * image_bytes);
             }
             CUDA_CHECK(cudaMemcpyAsync(f.commit.data, f.host_commit, sizeof(q::FrameCommit),
                                        cudaMemcpyHostToDevice, device.stream()));
             upload_commit_ingress(f.host_ingress, f.ingress.data, overlap);
+            const int cond_h = cond_hidden_dim();
             auto operation = [&] {
                 const auto cuda = device.execution_view();
                 if (!defer_replay)
                     r.replay_fold->execute(f.state_source_offsets.slice(0, 0, batch),
                         f.commit_destination_offsets.slice(0, 0, batch), f.accepted_columns.slice(0, 0, batch), cuda);
                 auto main = f.input_view(verification_width, batch);
+                auto main_cond = conditioning_source(main);
                 if (repair) {
-                    auto base = packed(m.base_conditioning, {hidden, batch});
+                    auto base = packed(m.base_conditioning, {cond_h, batch});
                     const std::array fields{ops::StateGather{
                         r.state_images.continuation_hidden(f.state_source_offsets.slice(0, 0, batch)),
                         f.accepted_columns.slice(0, 0, batch), base}};
                     ops::gather_state_fields(fields, cuda);
-                    auto conditioning = packed(m.history_conditioning, {hidden, depth, batch});
+                    auto conditioning = packed(m.history_conditioning, {cond_h, depth, batch});
                     auto ids = packed(m.history_ids, {depth, batch});
                     auto positions = packed(m.history_positions, {depth, batch});
                     auto rope = packed(m.history_rope_positions, {depth * batch, 3});
                     auto valid = m.history_columns.slice(0, 0, batch);
                     ops::prepare_causal_pairs(
-                        {main.hidden, base, main.ids, main.cache_positions,
+                        {main_cond, base, main.ids, main.cache_positions,
                          main.rope_positions.view({verification_width, batch, 3}).permute({0, 2, 1, 3}),
                          f.previous_rope.slice(0, 0, batch).permute({1, 0, 2, 3}),
                          f.accepted_columns.slice(0, 0, batch), f.history_skip.slice(0, 0, batch), {}},
@@ -1927,10 +2341,11 @@ struct RankEngine {
                          rope.view({depth, batch, 3}).permute({0, 2, 1, 3})}, cuda);
                     r.work.reset();
                     q::execution::mtp_history(mtp_view(),
-                        {ids, conditioning, positions, rope, valid, f.backend_table_rows.slice(0, 0, batch), nullptr},
+                        {ids, conditioning, positions, rope, valid, f.backend_table_rows.slice(0, 0, batch), nullptr,
+                         f.state_destination_offsets.slice(0, 0, batch)},
                         {0, uint32_t(depth)});
                 }
-                ops::scatter_batch_columns(main.hidden, f.last_columns.slice(0, 0, batch),
+                ops::scatter_batch_columns(main_cond, f.last_columns.slice(0, 0, batch),
                     r.state_images.continuation_hidden(f.commit_destination_offsets.slice(0, 0, batch)), cuda);
             };
             CUDA_CHECK(cudaEventRecord(commit_events.start, device.stream()));
@@ -1955,11 +2370,20 @@ struct RankEngine {
         if (transaction == Transaction::Idle || found == transaction_slots.end()) return;
         device.synchronize();
         collect_target_timing();
-        transaction_pending[found - transaction_slots.begin()] = false;
+        const int row = int(found - transaction_slots.begin());
+        if (verification_parallel && transaction_pending[row]) {
+            const auto image = resources->state_images.storage().image(int64_t(slot * image_bytes));
+            CUDA_CHECK(cudaMemcpyAsync(image.data, verification_image.data(), image_bytes,
+                                       cudaMemcpyDeviceToDevice, device.stream()));
+            device.synchronize();
+        }
+        transaction_pending[row] = false;
         if (std::none_of(transaction_pending.begin(), transaction_pending.end(), [](bool v) { return v; })) {
             transaction = Transaction::Idle;
             transaction_slot = -1;
             verification_width = 0;
+            verification_tokens.clear();
+            verification_parallel = false;
         }
     }
     std::vector<int> positions() const { return frontiers; }
@@ -1992,7 +2416,8 @@ struct RankEngine {
         }
         d["mapped_proposal_head"] = 0;
         d["registered_host_weight_bytes"] = model ? model->storage_stats().registered_host_bytes : 0;
-        d["state_bytes"] = resources ? resources->context.size() : 0;
+        d["state_bytes"] = resources ? resources->context.size() + verification_image.size() +
+            verification_prefix_images.size() + draft_indexer_snapshots.size() : 0;
         d["workspace_bytes"] = resources ? resources->workspace_storage.size() : 0;
         d["packed_balanced_scratch_bytes"] = packed_balanced_scratch;
         d["gdn_fused_replay_storage_bytes"] = previous_replay_storage.size();
@@ -2489,6 +2914,24 @@ void PreparedRecipe::bind_kernels(const std::map<std::string, std::string> &valu
 }
 void PreparedRecipe::configure_shi4(const std::vector<std::vector<float>> &clips, bool three) {
     for (auto& r : impl_->ranks) r->configure_shi4(clips, three);
+}
+void PreparedRecipe::enable_qsa_trace(bool enabled) {
+    for (auto& r : impl_->ranks) r->qsa_trace_ = enabled;
+}
+void PreparedRecipe::enable_layer_trace(bool enabled) {
+    for (auto& r : impl_->ranks) r->layer_trace_ = enabled;
+}
+std::vector<std::vector<std::uint16_t>> PreparedRecipe::take_layer_trace() {
+    auto& vec = impl_->ranks[0]->layer_trace_values_;
+    auto out = std::move(vec);
+    vec.clear();
+    return out;
+}
+std::vector<std::vector<std::int32_t>> PreparedRecipe::take_qsa_trace() {
+    auto& vec = impl_->ranks[0]->qsa_trace_selections_;
+    auto out = std::move(vec);
+    vec.clear();
+    return out;
 }
 std::vector<std::string> PreparedRecipe::execution_stages() const {
     return {"token_embedding",

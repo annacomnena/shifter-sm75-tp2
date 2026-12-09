@@ -1,0 +1,100 @@
+{
+  "active_experts": 128,
+  "allocated_expert_capacity": 256,
+  "bank": "synthetic_affine_all_experts",
+  "bt32": {
+    "allocator_job_slot_utilization": 0.49230769230769234,
+    "allocator_job_slots": 260,
+    "gpu_median_ms": 1238.117431640625,
+    "gpu_min_ms": 89.25904083251953,
+    "gpu_ms": [
+      1238.117431640625,
+      89.25904083251953
+    ],
+    "job_max": 1,
+    "job_median": 1,
+    "job_min": 1,
+    "measured_rounds": 2,
+    "packed_slots": 128,
+    "padded_compute_slots": 4096,
+    "padding_utilization": 0.03125,
+    "scan_jobs": 128,
+    "wall_median_ms": 1238.315661,
+    "wall_ms": [
+      1238.315661,
+      89.47997
+    ],
+    "warmups": 0,
+    "workspace_capacity_bytes": 894464,
+    "workspace_peak_bytes": 894464
+  },
+  "bt32_checksum": -376981,
+  "bt64": {
+    "allocator_job_slot_utilization": 0.49612403100775193,
+    "allocator_job_slots": 258,
+    "gpu_median_ms": 112.9527359008789,
+    "gpu_min_ms": 99.93526458740234,
+    "gpu_ms": [
+      112.9527359008789,
+      99.93526458740234
+    ],
+    "job_max": 1,
+    "job_median": 1,
+    "job_min": 1,
+    "measured_rounds": 2,
+    "packed_slots": 128,
+    "padded_compute_slots": 8192,
+    "padding_utilization": 0.015625,
+    "scan_jobs": 128,
+    "wall_median_ms": 112.975257,
+    "wall_ms": [
+      112.975257,
+      99.964893
+    ],
+    "warmups": 0,
+    "workspace_capacity_bytes": 894464,
+    "workspace_peak_bytes": 894464
+  },
+  "bt64_checksum": -376981,
+  "case": "T16_8topk_spread128_All",
+  "coverage": "All_subset_only_no_EP_index_or_absent_expert",
+  "entry": "production_grouped_chain_manual",
+  "excluded": "router_selection_and_shared_expert",
+  "expert_payload_bytes": 1857536,
+  "experts": 256,
+  "format": "W4GU_A8_W5Down_A8",
+  "full_payload_bytes": 475529216,
+  "layout_contract": {
+    "32": {
+      "allocator_job_slots": 260,
+      "builder_bytes": 894464,
+      "grouping_bytes": 8460
+    },
+    "64": {
+      "allocator_job_slots": 258,
+      "builder_bytes": 894464,
+      "grouping_bytes": 8460
+    },
+    "production_columns": 32,
+    "production_query_bytes": 894464,
+    "production_tile_columns": 0,
+    "query_scope": "T16_All_FP32_Write_production_plan_only",
+    "scale_contract": "input K scales uniform across each expert's output panels"
+  },
+  "max_abs": 0.0,
+  "max_assignments_per_expert": 1,
+  "pair_order": [
+    "BT32_BT64",
+    "BT64_BT32"
+  ],
+  "relative_l2": 0.0,
+  "schedule_equivalence_limit": 0.002,
+  "schema": "shifter.moe_dispatch_bench.v1",
+  "selected_assignments": 128,
+  "semantic_scope": "BT32_BT64_relative_schedule_equivalence_only",
+  "timing_note": "CUDA events bracket each complete manual grouped launch sequence; AB/BA paired, warmups/setup/upload excluded, wall time separate",
+  "tokens": 16,
+  "top_k": 8,
+  "unique_routed_payload_bytes": 237764608,
+  "unique_routed_payload_bytes_scope": "selected_distinct_plane_lower_bound_not_observed_traffic"
+}
