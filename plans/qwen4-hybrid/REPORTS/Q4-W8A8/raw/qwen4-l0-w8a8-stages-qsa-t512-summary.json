@@ -1,0 +1,25 @@
+{
+  "scope": "one isolated AllowA8 call per projection after a complete warmup call",
+  "device": "RTX 2080 Ti SM75, TP1, T=512",
+  "environment": "SHIFTER_A8_TRANSPOSE_PLANE default (enabled)",
+  "columns_microseconds": [
+    "activation_quantize",
+    "int8_gemm",
+    "weight_transpose",
+    "interleaved_finish",
+    "sum_kernel_gpu"
+  ],
+  "projections": {
+    "gdn.qkvz": [35.709, 229.608, 139.153, 84.664, 489.134],
+    "gdn.out": [36.765, 80.248, 42.588, 31.004, 190.605],
+    "attn.qkv": [63.450, 225.512, 98.390, 64.313, 451.665],
+    "attn.out": [36.413, 80.504, 42.555, 20.158, 179.630]
+  },
+  "notes": [
+    "int8_gemm excludes the finish kernel and is the sum of the two CUTLASS INT8 kernels in each range.",
+    "interleaved_finish is pquant_s8_blas_finish and applies per-row scales plus outlier correction before BF16 output.",
+    "weight_transpose is transpose_s8, performed inside the first GEMM call on every invocation.",
+    "This summary was corrected after an earlier generated table double-counted pquant_s8_blas_finish in both int8_gemm and sum_kernel_gpu.",
+    "A/B disabling the transpose plane is not a safe global default: H512 values matched BF16 references but some plain paths fell back and regressed severely."
+  ]
+}

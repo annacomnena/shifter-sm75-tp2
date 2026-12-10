@@ -1,0 +1,15 @@
+===[ Qwen4 layer0 four-projection plain W8A8 stages ]===
+xid baseline: 203 rows (marker 2026-12-09T18:59:19.187268619)
+gpu before:
+    0, 1031 MiB, 22528 MiB, 50, 6 %, P2
+    1, 58 MiB, 22528 MiB, 44, 8 %, P8
+unrecognised option '--cuda-event-trace=false'
+
+usage: nsys profile [<args>] [application] [<application args>]
+Try 'nsys profile --help' for more information.
+gpu after:
+    0, 1031 MiB, 22528 MiB, 50, 11 %, P2
+    1, 58 MiB, 22528 MiB, 44, 9 %, P8
+exit code: 1 | xid rows: 203 -> 203 | new: 0
+
+!!! command failed (rc=1) but no new Xid !!!

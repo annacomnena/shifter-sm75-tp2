@@ -1,0 +1,94 @@
+{
+  "gdn.qkvz": {
+    "shape": [
+      12288,
+      2048,
+      512
+    ],
+    "bf16_ms": 0.0,
+    "fp16_ms": 2.886240005493164,
+    "w8a16_ms": 2.886240005493164,
+    "w8a8_ms": 0.49644801020622253,
+    "fp16_speedup": 0.0,
+    "w8a16_speedup": 0.0,
+    "w8a8_speedup": 0.0,
+    "w8a16_workspace_bytes": 58991104,
+    "w8a8_workspace_bytes": 58991104,
+    "reference_available": false,
+    "w8a8_diff_vs_w8a16": {
+      "relL2": 0.005440432855520729,
+      "max_abs": 0.25,
+      "finite_reference": 6291456,
+      "finite_candidate": 6291456
+    }
+  },
+  "gdn.out": {
+    "shape": [
+      2048,
+      4096,
+      512
+    ],
+    "bf16_ms": 0.0,
+    "fp16_ms": 1.3337600231170654,
+    "w8a16_ms": 1.3337600231170654,
+    "w8a8_ms": 0.19865599274635315,
+    "fp16_speedup": 0.0,
+    "w8a16_speedup": 0.0,
+    "w8a8_speedup": 0.0,
+    "w8a16_workspace_bytes": 23204352,
+    "w8a8_workspace_bytes": 23204352,
+    "reference_available": false,
+    "w8a8_diff_vs_w8a16": {
+      "relL2": 1.9522314174948538,
+      "max_abs": 592.34375,
+      "finite_reference": 1048576,
+      "finite_candidate": 1048576
+    }
+  },
+  "attn.qkv": {
+    "shape": [
+      9216,
+      2048,
+      512
+    ],
+    "bf16_ms": 0.0,
+    "fp16_ms": 3.408224105834961,
+    "w8a16_ms": 3.408224105834961,
+    "w8a8_ms": 0.4640960097312927,
+    "fp16_speedup": 0.0,
+    "w8a16_speedup": 0.0,
+    "w8a8_speedup": 0.0,
+    "w8a16_workspace_bytes": 48775680,
+    "w8a8_workspace_bytes": 48775680,
+    "reference_available": false,
+    "w8a8_diff_vs_w8a16": {
+      "relL2": 0.008390771324427497,
+      "max_abs": 0.1875,
+      "finite_reference": 4718592,
+      "finite_candidate": 4718592
+    }
+  },
+  "attn.out": {
+    "shape": [
+      2048,
+      4096,
+      512
+    ],
+    "bf16_ms": 0.0,
+    "fp16_ms": 1.0121599435806274,
+    "w8a16_ms": 1.0121599435806274,
+    "w8a8_ms": 0.159743994474411,
+    "fp16_speedup": 0.0,
+    "w8a16_speedup": 0.0,
+    "w8a8_speedup": 0.0,
+    "w8a16_workspace_bytes": 23204352,
+    "w8a8_workspace_bytes": 23204352,
+    "reference_available": false,
+    "w8a8_diff_vs_w8a16": {
+      "relL2": 5.117901364632211,
+      "max_abs": 3714.0,
+      "finite_reference": 1048576,
+      "finite_candidate": 1048576
+    }
+  }
+}

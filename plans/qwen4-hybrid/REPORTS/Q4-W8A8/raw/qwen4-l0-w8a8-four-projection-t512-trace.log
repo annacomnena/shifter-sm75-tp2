@@ -1,0 +1,74 @@
+===[ Qwen4 layer0 four-projection W8A8 INT8 trace ]===
+xid baseline: 203 rows (marker 2026-12-09T18:50:25.986028320)
+gpu before:
+    0, 1025 MiB, 22528 MiB, 51, 7 %, P2
+    1, 58 MiB, 22528 MiB, 44, 6 %, P8
+CASE plain gdn.qkvz (512, 2048)
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+{"bf16_ms": 4.003744125366211, "fp16_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 2.3125, "relL2": 0.010958095305045578}, "fp16_ms": 3.328000068664551, "fp16_speedup": 1.2030480897714706, "shape": [12288, 2048, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 2.3125, "relL2": 0.010958095305045578}, "w8a16_ms": 3.328000068664551, "w8a16_speedup": 1.2030480897714706, "w8a16_workspace_bytes": 58991104, "w8a8_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 2.3125, "relL2": 0.012899045266010125}, "w8a8_diff_vs_w8a16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 0.375, "relL2": 0.007185505190983139}, "w8a8_ms": 0.49779200553894043, "w8a8_speedup": 8.043006076466636, "w8a8_workspace_bytes": 58991104}
+CASE h512 gdn.qkvz (512, 2048)
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 8192 2048 2
+S8GEMM 512 4096 2048 2
+{"bf16_ms": 3.9976959228515625, "fp16_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 0.25, "relL2": 0.005448943697247149}, "fp16_ms": 2.8942079544067383, "fp16_speedup": 1.3812745959614432, "shape": [12288, 2048, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 0.25, "relL2": 0.005448943697247149}, "w8a16_ms": 2.8942079544067383, "w8a16_speedup": 1.3812745959614432, "w8a16_workspace_bytes": 58991104, "w8a8_diff_vs_bf16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 0.3125, "relL2": 0.0073624414254575745}, "w8a8_diff_vs_w8a16": {"finite_candidate": 6291456, "finite_reference": 6291456, "max_abs": 0.25, "relL2": 0.005440432855520729}, "w8a8_ms": 0.4997119903564453, "w8a8_speedup": 8.0, "w8a8_workspace_bytes": 58991104}
+CASE plain gdn.out (512, 4096)
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+{"bf16_ms": 1.4579839706420898, "fp16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.15625, "relL2": 0.0226737232063259}, "fp16_ms": 1.310528039932251, "fp16_speedup": 1.1125164256061715, "shape": [2048, 4096, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.15625, "relL2": 0.0226737232063259}, "w8a16_ms": 1.310528039932251, "w8a16_speedup": 1.1125164256061715, "w8a16_workspace_bytes": 23204352, "w8a8_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.154296875, "relL2": 0.025611271341719134}, "w8a8_diff_vs_w8a16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.0341796875, "relL2": 0.012180132160941935}, "w8a8_ms": 0.20054399967193604, "w8a8_speedup": 7.270145070543933, "w8a8_workspace_bytes": 23204352}
+CASE h512 gdn.out (512, 4096)
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+{"bf16_ms": 1.4468480348587036, "fp16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.0458984375, "relL2": 0.00941635916094073}, "fp16_ms": 1.3360320329666138, "fp16_speedup": 1.0829441204684491, "shape": [2048, 4096, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.0458984375, "relL2": 0.00941635916094073}, "w8a16_ms": 1.3360320329666138, "w8a16_speedup": 1.0829441204684491, "w8a16_workspace_bytes": 23204352, "w8a8_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.05078125, "relL2": 0.013015597897554767}, "w8a8_diff_vs_w8a16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.03125, "relL2": 0.009286885170239543}, "w8a8_ms": 0.19913600385189056, "w8a8_speedup": 7.265627545357451, "w8a8_workspace_bytes": 23204352}
+CASE plain attn.qkv (512, 2048)
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+{"bf16_ms": 3.0310399532318115, "fp16_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.78125, "relL2": 0.016501550076227237}, "fp16_ms": 3.407711982727051, "fp16_speedup": 0.8894648281883833, "shape": [9216, 2048, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.78125, "relL2": 0.016501550076227237}, "w8a16_ms": 3.407711982727051, "w8a16_speedup": 0.8894648281883833, "w8a16_workspace_bytes": 48775680, "w8a8_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.90625, "relL2": 0.019931800702208194}, "w8a8_diff_vs_w8a16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.259765625, "relL2": 0.011449859864309487}, "w8a8_ms": 0.45743998885154724, "w8a8_speedup": 6.626093098772511, "w8a8_workspace_bytes": 48775680}
+CASE h512 attn.qkv (512, 2048)
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+S8GEMM 512 4096 2048 2
+S8GEMM 512 512 2048 2
+{"bf16_ms": 3.033087968826294, "fp16_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.15234375, "relL2": 0.008420654817510307}, "fp16_ms": 3.708319902420044, "fp16_speedup": 0.8179143247180226, "shape": [9216, 2048, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.15234375, "relL2": 0.008420654817510307}, "w8a16_ms": 3.708319902420044, "w8a16_speedup": 0.8179143247180226, "w8a16_workspace_bytes": 48775680, "w8a8_diff_vs_bf16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.25, "relL2": 0.011655829838216785}, "w8a8_diff_vs_w8a16": {"finite_candidate": 4718592, "finite_reference": 4718592, "max_abs": 0.1875, "relL2": 0.008390771324427497}, "w8a8_ms": 0.7815679907798767, "w8a8_speedup": 3.880773016049147, "w8a8_workspace_bytes": 48775680}
+CASE plain attn.out (512, 4096)
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+{"bf16_ms": 1.4395840167999268, "fp16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.109375, "relL2": 0.021664077146324977}, "fp16_ms": 1.3127679824829102, "fp16_speedup": 1.0966020165095454, "shape": [2048, 4096, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.109375, "relL2": 0.021664077146324977}, "w8a16_ms": 1.3127679824829102, "w8a16_speedup": 1.0966020165095454, "w8a16_workspace_bytes": 23204352, "w8a8_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.125, "relL2": 0.024800815537965433}, "w8a8_diff_vs_w8a16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.0302734375, "relL2": 0.012288724101673294}, "w8a8_ms": 0.18169599771499634, "w8a8_speedup": 7.923036472482026, "w8a8_workspace_bytes": 23204352}
+CASE h512 attn.out (512, 4096)
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+S8GEMM 512 2048 4096 2
+{"bf16_ms": 1.4520319700241089, "fp16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.03125, "relL2": 0.011264840472872677}, "fp16_ms": 1.3354560136795044, "fp16_speedup": 1.0872929959133657, "shape": [2048, 4096, 512], "w8a16_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.03125, "relL2": 0.011264840472872677}, "w8a16_ms": 1.3354560136795044, "w8a16_speedup": 1.0872929959133657, "w8a16_workspace_bytes": 23204352, "w8a8_diff_vs_bf16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.03515625, "relL2": 0.0150364950388186}, "w8a8_diff_vs_w8a16": {"finite_candidate": 1048576, "finite_reference": 1048576, "max_abs": 0.01953125, "relL2": 0.010235015233678535}, "w8a8_ms": 0.19865599274635315, "w8a8_speedup": 7.309278466510116, "w8a8_workspace_bytes": 23204352}
+gpu after:
+    0, 1018 MiB, 22528 MiB, 51, 9 %, P2
+    1, 58 MiB, 22528 MiB, 44, 7 %, P8
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

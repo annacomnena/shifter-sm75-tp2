@@ -1,0 +1,23 @@
+===[ qwen4 TP2 production plain strict final run3 ]===
+xid baseline: 205 rows (marker 2026-12-10T01:54:29.811393612)
+gpu before:
+    0, 837 MiB, 22528 MiB, 46, 0 %, P8
+    1, 28 MiB, 22528 MiB, 47, 0 %, P8
+plain gdn.qkvz bf16 3.082425 w8 0.447826 speedup 6.88308628797792
+plain attn.qkv bf16 3.00093 w8 0.401795 speedup 7.468808720865117
+plain gdn.out bf16 2.058482 w8 0.345031 speedup 5.966078410345738
+plain attn.out bf16 1.948827 w8 0.322283 speedup 6.046943214504023
+{
+  "projections": [
+    "plain/gdn.qkvz",
+    "plain/attn.qkv",
+    "plain/gdn.out",
+    "plain/attn.out"
+  ],
+  "failures": []
+}
+gpu after:
+    0, 838 MiB, 22528 MiB, 49, 0 %, P8
+    1, 28 MiB, 22528 MiB, 49, 0 %, P8
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

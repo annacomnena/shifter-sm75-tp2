@@ -104,7 +104,14 @@ const SplitShape& select(ProjectionProfile weights, const auto& rows) {
         static const SplitShape gdn35{12288,2048,kSplitRows<8192,4096>,
           [](const Tensor& x,Weights w,std::span<const Tensor> out,MemoryArena* ws,cudaStream_t stream){pquant_split(x,w.first,out,ws,stream,allows_a8(w.policy));},
           [](LinearPolicy,int first,int last){return pquant_capacity(QType::PQ_INT8_CHANNEL_BF16,12288,2048,first,last);}};
-        const std::array shapes{&attention,&attention_tp2,&gdn,&gdn_tp2,&attention35,&gdn35};
+        static const SplitShape attention35_tp2{4608,2048,kSplitRows<2048,256,2048,256>,
+          [](const Tensor& x,Weights w,std::span<const Tensor> out,MemoryArena* ws,cudaStream_t stream){pquant_split(x,w.first,out,ws,stream,allows_a8(w.policy));},
+          [](LinearPolicy,int first,int last){return pquant_capacity(QType::PQ_INT8_CHANNEL_BF16,4608,2048,first,last);}};
+        static const SplitShape gdn35_tp2{6144,2048,kSplitRows<4096,2048>,
+          [](const Tensor& x,Weights w,std::span<const Tensor> out,MemoryArena* ws,cudaStream_t stream){pquant_split(x,w.first,out,ws,stream,allows_a8(w.policy));},
+          [](LinearPolicy,int first,int last){return pquant_capacity(QType::PQ_INT8_CHANNEL_BF16,6144,2048,first,last);}};
+        const std::array shapes{&attention,&attention_tp2,&gdn,&gdn_tp2,
+                                &attention35,&gdn35,&attention35_tp2,&gdn35_tp2};
         return match(shapes,weights,rows);
     }
     default:

@@ -1,0 +1,23 @@
+===[ qwen4 TP2 production h512 strict final run3 ]===
+xid baseline: 205 rows (marker 2026-12-10T01:58:05.458232476)
+gpu before:
+    0, 822 MiB, 22528 MiB, 47, 0 %, P8
+    1, 28 MiB, 22528 MiB, 48, 0 %, P8
+h512 gdn.qkvz bf16 3.119408 w8 0.450749 speedup 6.920498991678295
+h512 attn.qkv bf16 2.998301 w8 0.424689 speedup 7.05999213542145
+h512 gdn.out bf16 2.053236 w8 0.359273 speedup 5.714974406648983
+h512 attn.out bf16 2.027575 w8 0.339734 speedup 5.968125062548936
+{
+  "projections": [
+    "h512/gdn.qkvz",
+    "h512/attn.qkv",
+    "h512/gdn.out",
+    "h512/attn.out"
+  ],
+  "failures": []
+}
+gpu after:
+    0, 800 MiB, 22528 MiB, 47, 0 %, P8
+    1, 28 MiB, 22528 MiB, 48, 0 %, P8
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

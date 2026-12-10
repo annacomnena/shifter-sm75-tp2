@@ -1184,6 +1184,10 @@ void pquant_split(const Tensor& x,const Weight& w,std::span<const Tensor> output
         LinearBf16SegmentedOutput<4096,512,4096,512> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
         project(out);return;
     }
+    if(w.n==4608&&w.k==2048&&outputs.size()==4) {
+        LinearBf16SegmentedOutput<2048,256,2048,256> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
+        project(out);return;
+    }
     if(w.n==7168&&w.k==5120&&outputs.size()==4) {
         LinearBf16SegmentedOutput<3072,512,3072,512> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data),static_cast<__nv_bfloat16*>(outputs[2].data),static_cast<__nv_bfloat16*>(outputs[3].data)}};
         project(out);return;
@@ -1194,6 +1198,10 @@ void pquant_split(const Tensor& x,const Weight& w,std::span<const Tensor> output
     }
     if(w.n==12288&&w.k==2048&&outputs.size()==2) {
         LinearBf16SegmentedOutput<8192,4096> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data)}};
+        project(out);return;
+    }
+    if(w.n==6144&&w.k==2048&&outputs.size()==2) {
+        LinearBf16SegmentedOutput<4096,2048> out{{static_cast<__nv_bfloat16*>(outputs[0].data),static_cast<__nv_bfloat16*>(outputs[1].data)}};
         project(out);return;
     }
     if(w.n==8192&&w.k==5120&&outputs.size()==2) {

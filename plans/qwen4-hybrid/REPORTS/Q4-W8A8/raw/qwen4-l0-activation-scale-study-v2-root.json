@@ -1,0 +1,62 @@
+{
+  "plain/gdn.qkvz.w8/k2048": {
+    "relL2": 0.014043314105973755,
+    "max_abs": 2.4375,
+    "finite": 6291456
+  },
+  "plain/attn.qkv.w8/k2048": {
+    "relL2": 0.02194054500012024,
+    "max_abs": 0.78125,
+    "finite": 4718592
+  },
+  "plain/gdn.out.w8/k4096": {
+    "relL2": 0.04631027984810937,
+    "max_abs": 0.193359375,
+    "finite": 1048576
+  },
+  "plain/attn.out.w8/k4096": {
+    "relL2": 0.025087552738057035,
+    "max_abs": 0.125,
+    "finite": 1048576
+  },
+  "h512/gdn.qkvz.w8/k2048": {
+    "relL2": 0.00729333318743452,
+    "max_abs": 0.375,
+    "finite": 6291456
+  },
+  "h512/gdn.qkvz.w8/pre-rotation-token": {
+    "relL2": 0.00729333318743452,
+    "max_abs": 0.375,
+    "finite": 6291456
+  },
+  "h512/attn.qkv.w8/k2048": {
+    "relL2": 0.01155198170281167,
+    "max_abs": 0.25,
+    "finite": 4718592
+  },
+  "h512/attn.qkv.w8/pre-rotation-token": {
+    "relL2": 0.01155198170281167,
+    "max_abs": 0.25,
+    "finite": 4718592
+  },
+  "h512/gdn.out.w8/k4096": {
+    "relL2": 0.012929320941411752,
+    "max_abs": 0.0390625,
+    "finite": 1048576
+  },
+  "h512/gdn.out.w8/pre-rotation-token": {
+    "relL2": 0.012929320941411752,
+    "max_abs": 0.0390625,
+    "finite": 1048576
+  },
+  "h512/attn.out.w8/k4096": {
+    "relL2": 0.014944167140344302,
+    "max_abs": 0.03515625,
+    "finite": 1048576
+  },
+  "h512/attn.out.w8/pre-rotation-token": {
+    "relL2": 0.014944167140344302,
+    "max_abs": 0.03515625,
+    "finite": 1048576
+  }
+}

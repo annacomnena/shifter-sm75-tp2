@@ -1,0 +1,50 @@
+[
+  {
+    "variant": "plain",
+    "object": "gdn.qkvz.w8",
+    "shape": [
+      12288,
+      2048
+    ],
+    "payload_bytes": 25583616,
+    "relL2": 0.018043014607493035,
+    "max_abs": 0.02685546875,
+    "finite": 25165824
+  },
+  {
+    "variant": "plain",
+    "object": "gdn.out.w8",
+    "shape": [
+      2048,
+      4096
+    ],
+    "payload_bytes": 8523776,
+    "relL2": 0.02514407191276379,
+    "max_abs": 0.0264892578125,
+    "finite": 8388608
+  },
+  {
+    "variant": "plain",
+    "object": "attn.qkv.w8",
+    "shape": [
+      9216,
+      2048
+    ],
+    "payload_bytes": 19187712,
+    "relL2": 0.01678634663059628,
+    "max_abs": 0.0087890625,
+    "finite": 18874368
+  },
+  {
+    "variant": "plain",
+    "object": "attn.out.w8",
+    "shape": [
+      2048,
+      4096
+    ],
+    "payload_bytes": 8523776,
+    "relL2": 0.019722598932018234,
+    "max_abs": 0.0369873046875,
+    "finite": 8388608
+  }
+]

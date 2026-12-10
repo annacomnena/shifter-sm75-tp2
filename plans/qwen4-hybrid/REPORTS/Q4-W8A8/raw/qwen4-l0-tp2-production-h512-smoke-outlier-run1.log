@@ -1,0 +1,39 @@
+===[ qwen4 TP2 production h512 outlier replay smoke ]===
+xid baseline: 205 rows (marker 2026-12-10T01:49:07.886464798)
+gpu before:
+    0, 839 MiB, 22528 MiB, 42, 8 %, P8
+    1, 58 MiB, 22528 MiB, 43, 5 %, P8
+S8GEMM 512 6144 2048 2
+S8GEMM 512 6144 2048 2
+S8GEMM 512 6144 2048 2
+S8GEMM 512 6144 2048 2
+h512 gdn.qkvz bf16 3.780912 w8 0.496081 speedup 7.621561801399368
+S8GEMM 512 4608 2048 2
+S8GEMM 512 4608 2048 2
+S8GEMM 512 4608 2048 2
+S8GEMM 512 4608 2048 2
+h512 attn.qkv bf16 3.363634 w8 1.154339 speedup 2.9139048407790082
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+h512 gdn.out bf16 2.115618 w8 0.343785 speedup 6.15389851215149
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+S8GEMM 512 2048 2048 2
+h512 attn.out bf16 2.028328 w8 0.36994 speedup 5.482856679461535
+{
+  "projections": [
+    "h512/gdn.qkvz",
+    "h512/attn.qkv",
+    "h512/gdn.out",
+    "h512/attn.out"
+  ],
+  "failures": []
+}
+gpu after:
+    0, 840 MiB, 22528 MiB, 47, 11 %, P5
+    1, 58 MiB, 22528 MiB, 47, 4 %, P8
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

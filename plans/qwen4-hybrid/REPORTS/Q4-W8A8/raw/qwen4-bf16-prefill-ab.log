@@ -1,0 +1,15 @@
+===[ Qwen4 real T1887 baseline for FP16 A/B ]===
+xid baseline: 203 rows (marker 2026-12-09T15:37:42.453578735)
+gpu before:
+    0, 918 MiB, 22528 MiB, 50, 14 %, P2
+    1, 58 MiB, 22528 MiB, 44, 12 %, P8
+{"event": "call", "chunk": 2048, "index": 0, "native_ms": 1533.0535888671875, "wall_ms": 1559.8018830642104, "head": {"finite": 248077, "top5_ids": [321, 198, 279, 440, 378], "top5_values": [24.25, 14.25, 12.1875, 11.875, 10.8125], "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"}}
+{"event": "call", "chunk": 2048, "index": 1, "native_ms": 853.927734375, "wall_ms": 860.6410440988839, "head": {"finite": 248077, "top5_ids": [321, 198, 279, 440, 378], "top5_values": [24.25, 14.25, 12.1875, 11.875, 10.8125], "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"}}
+{"event": "call", "chunk": 2048, "index": 2, "native_ms": 853.4714965820312, "wall_ms": 858.7167470250279, "head": {"finite": 248077, "top5_ids": [321, 198, 279, 440, 378], "top5_values": [24.25, 14.25, 12.1875, 11.875, 10.8125], "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"}}
+{"event": "call", "chunk": 2048, "index": 3, "native_ms": 844.3895263671876, "wall_ms": 850.1099289860576, "head": {"finite": 248077, "top5_ids": [321, 198, 279, 440, 378], "top5_values": [24.25, 14.25, 12.1875, 11.875, 10.8125], "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"}}
+{"event": "summary", "chunk": 2048, "native_ms_median": 853.4714965820312, "wall_ms_median": 858.7167470250279, "native_tps_median": 2210.970146697373, "wall_tps_median": 2197.4650040742736}
+gpu after:
+    0, 913 MiB, 22528 MiB, 53, 5 %, P2
+    1, 58 MiB, 22528 MiB, 51, 1 %, P5
+exit code: 0 | xid rows: 203 -> 203 | new: 0
+clean: no new Xid

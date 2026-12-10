@@ -1,0 +1,393 @@
+{
+  "artifact": "/home/annacomnena/shifter-sm75/models/Qwen4-35B-A3B-Shifter-W4W5.shiftr",
+  "tokens": 1887,
+  "token_sha256": "a9fa9ac50a0eb9b2559bbb1221d981b448d5c44d95458c91dd5d39f91935bd68",
+  "decoded_prefix": "This benchmark measures the main text forward of a four-layer hybrid language model. The description focuses on observable runtime behavior and avoids claims about components. Explain how a hybrid",
+  "runs": [
+    {
+      "chunk": 2048,
+      "summary": {
+        "native_ms_median": 853.4714965820312,
+        "wall_ms_median": 858.7167470250279,
+        "native_tps_median": 2210.970146697373,
+        "wall_tps_median": 2197.4650040742736
+      },
+      "calls": [
+        {
+          "native_ms": 1533.0535888671875,
+          "wall_ms": 1559.8018830642104,
+          "chunks": [
+            {
+              "range": [
+                0,
+                1887
+              ],
+              "native_ms": 1533.0535888671875,
+              "wall_ms": 1559.7399959806353
+            }
+          ],
+          "head": {
+            "finite": 248077,
+            "top5_ids": [
+              321,
+              198,
+              279,
+              440,
+              378
+            ],
+            "top5_values": [
+              24.25,
+              14.25,
+              12.1875,
+              11.875,
+              10.8125
+            ],
+            "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"
+          },
+          "timings": {
+            "commit_seconds": 0.0,
+            "draft_seconds": 0.0,
+            "target_seconds": 1.5330535888671875
+          },
+          "memory_total": {
+            "a4_affine_bindings": 0,
+            "a4_outlier_count_bindings": 0,
+            "canonical_g4_product_slices": 0,
+            "compact_sq2_product_slices": 0,
+            "derived_projection_bytes": 0,
+            "device_compute_capability": 150,
+            "e0m3_one_product_slices": 0,
+            "gdn_fused_replay_rounds": 0,
+            "gdn_fused_replay_storage_bytes": 0,
+            "graph_oom_fallbacks": 0,
+            "head_int8_activations_bindings": 0,
+            "interleaved_packed_weights": 0,
+            "library_weights_bytes": 0,
+            "library_workspace_bytes": 0,
+            "mapped_proposal_head": 0,
+            "output_bytes": 1001472,
+            "packed_balanced_scratch_bytes": 0,
+            "packed_tiling_automatic": 0,
+            "packed_tiling_budget_limited": 0,
+            "persistent_bytes": 19912704,
+            "registered_host_weight_bytes": 0,
+            "resident_weights_bytes": 27465294336,
+            "rtx4090_product_slices": 0,
+            "shared_packed_product_slices": 0,
+            "shi4_3p_down": 0,
+            "shi4_3p_gate_up": 0,
+            "shi4_3p_rtx5090_down": 0,
+            "shi4_3p_rtx5090_gate_up": 0,
+            "shi4_3p_three_stage_wide_down": 0,
+            "shi4_3p_three_stage_wide_gate_up": 0,
+            "shi4_tiled_down": 0,
+            "shi4_tiled_gate_up": 0,
+            "shi4_verifier_a4_down": 0,
+            "shi4_verifier_a4_gate_up": 0,
+            "signed_product_slices": 0,
+            "sm8x_cutlass_product_slices": 0,
+            "state_bytes": 153886720,
+            "tiled_append_shift_weights": 0,
+            "tiled_dense_weights": 0,
+            "tiled_expert_weights": 0,
+            "tp_slot_bytes": 33554432,
+            "verifier_a4_min_columns": 0,
+            "vocabulary_transpose_bytes": 0,
+            "weights_device_objects": 21903,
+            "weights_file_bytes": 0,
+            "weights_h2d_bytes": 27464225280,
+            "weights_host_capacity": 0,
+            "weights_host_objects": 0,
+            "weights_owned_value": 0,
+            "weights_peak_staging": 0,
+            "weights_read_bytes": 27464347904,
+            "workspace_bytes": 440266752
+          },
+          "phase": "warmup",
+          "index": 0
+        },
+        {
+          "native_ms": 853.927734375,
+          "wall_ms": 860.6410440988839,
+          "chunks": [
+            {
+              "range": [
+                0,
+                1887
+              ],
+              "native_ms": 853.927734375,
+              "wall_ms": 860.552228987217
+            }
+          ],
+          "head": {
+            "finite": 248077,
+            "top5_ids": [
+              321,
+              198,
+              279,
+              440,
+              378
+            ],
+            "top5_values": [
+              24.25,
+              14.25,
+              12.1875,
+              11.875,
+              10.8125
+            ],
+            "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"
+          },
+          "timings": {
+            "commit_seconds": 0.0,
+            "draft_seconds": 0.0,
+            "target_seconds": 2.3869813232421873
+          },
+          "memory_total": {
+            "a4_affine_bindings": 0,
+            "a4_outlier_count_bindings": 0,
+            "canonical_g4_product_slices": 0,
+            "compact_sq2_product_slices": 0,
+            "derived_projection_bytes": 0,
+            "device_compute_capability": 150,
+            "e0m3_one_product_slices": 0,
+            "gdn_fused_replay_rounds": 0,
+            "gdn_fused_replay_storage_bytes": 0,
+            "graph_oom_fallbacks": 0,
+            "head_int8_activations_bindings": 0,
+            "interleaved_packed_weights": 0,
+            "library_weights_bytes": 0,
+            "library_workspace_bytes": 0,
+            "mapped_proposal_head": 0,
+            "output_bytes": 1001472,
+            "packed_balanced_scratch_bytes": 0,
+            "packed_tiling_automatic": 0,
+            "packed_tiling_budget_limited": 0,
+            "persistent_bytes": 19912704,
+            "registered_host_weight_bytes": 0,
+            "resident_weights_bytes": 27465294336,
+            "rtx4090_product_slices": 0,
+            "shared_packed_product_slices": 0,
+            "shi4_3p_down": 0,
+            "shi4_3p_gate_up": 0,
+            "shi4_3p_rtx5090_down": 0,
+            "shi4_3p_rtx5090_gate_up": 0,
+            "shi4_3p_three_stage_wide_down": 0,
+            "shi4_3p_three_stage_wide_gate_up": 0,
+            "shi4_tiled_down": 0,
+            "shi4_tiled_gate_up": 0,
+            "shi4_verifier_a4_down": 0,
+            "shi4_verifier_a4_gate_up": 0,
+            "signed_product_slices": 0,
+            "sm8x_cutlass_product_slices": 0,
+            "state_bytes": 153886720,
+            "tiled_append_shift_weights": 0,
+            "tiled_dense_weights": 0,
+            "tiled_expert_weights": 0,
+            "tp_slot_bytes": 33554432,
+            "verifier_a4_min_columns": 0,
+            "vocabulary_transpose_bytes": 0,
+            "weights_device_objects": 21903,
+            "weights_file_bytes": 0,
+            "weights_h2d_bytes": 27464225280,
+            "weights_host_capacity": 0,
+            "weights_host_objects": 0,
+            "weights_owned_value": 0,
+            "weights_peak_staging": 0,
+            "weights_read_bytes": 27464347904,
+            "workspace_bytes": 440266752
+          },
+          "phase": "measurement",
+          "index": 1
+        },
+        {
+          "native_ms": 853.4714965820312,
+          "wall_ms": 858.7167470250279,
+          "chunks": [
+            {
+              "range": [
+                0,
+                1887
+              ],
+              "native_ms": 853.4714965820312,
+              "wall_ms": 858.6415679892525
+            }
+          ],
+          "head": {
+            "finite": 248077,
+            "top5_ids": [
+              321,
+              198,
+              279,
+              440,
+              378
+            ],
+            "top5_values": [
+              24.25,
+              14.25,
+              12.1875,
+              11.875,
+              10.8125
+            ],
+            "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"
+          },
+          "timings": {
+            "commit_seconds": 0.0,
+            "draft_seconds": 0.0,
+            "target_seconds": 3.2404528198242186
+          },
+          "memory_total": {
+            "a4_affine_bindings": 0,
+            "a4_outlier_count_bindings": 0,
+            "canonical_g4_product_slices": 0,
+            "compact_sq2_product_slices": 0,
+            "derived_projection_bytes": 0,
+            "device_compute_capability": 150,
+            "e0m3_one_product_slices": 0,
+            "gdn_fused_replay_rounds": 0,
+            "gdn_fused_replay_storage_bytes": 0,
+            "graph_oom_fallbacks": 0,
+            "head_int8_activations_bindings": 0,
+            "interleaved_packed_weights": 0,
+            "library_weights_bytes": 0,
+            "library_workspace_bytes": 0,
+            "mapped_proposal_head": 0,
+            "output_bytes": 1001472,
+            "packed_balanced_scratch_bytes": 0,
+            "packed_tiling_automatic": 0,
+            "packed_tiling_budget_limited": 0,
+            "persistent_bytes": 19912704,
+            "registered_host_weight_bytes": 0,
+            "resident_weights_bytes": 27465294336,
+            "rtx4090_product_slices": 0,
+            "shared_packed_product_slices": 0,
+            "shi4_3p_down": 0,
+            "shi4_3p_gate_up": 0,
+            "shi4_3p_rtx5090_down": 0,
+            "shi4_3p_rtx5090_gate_up": 0,
+            "shi4_3p_three_stage_wide_down": 0,
+            "shi4_3p_three_stage_wide_gate_up": 0,
+            "shi4_tiled_down": 0,
+            "shi4_tiled_gate_up": 0,
+            "shi4_verifier_a4_down": 0,
+            "shi4_verifier_a4_gate_up": 0,
+            "signed_product_slices": 0,
+            "sm8x_cutlass_product_slices": 0,
+            "state_bytes": 153886720,
+            "tiled_append_shift_weights": 0,
+            "tiled_dense_weights": 0,
+            "tiled_expert_weights": 0,
+            "tp_slot_bytes": 33554432,
+            "verifier_a4_min_columns": 0,
+            "vocabulary_transpose_bytes": 0,
+            "weights_device_objects": 21903,
+            "weights_file_bytes": 0,
+            "weights_h2d_bytes": 27464225280,
+            "weights_host_capacity": 0,
+            "weights_host_objects": 0,
+            "weights_owned_value": 0,
+            "weights_peak_staging": 0,
+            "weights_read_bytes": 27464347904,
+            "workspace_bytes": 440266752
+          },
+          "phase": "measurement",
+          "index": 2
+        },
+        {
+          "native_ms": 844.3895263671876,
+          "wall_ms": 850.1099289860576,
+          "chunks": [
+            {
+              "range": [
+                0,
+                1887
+              ],
+              "native_ms": 844.3895263671876,
+              "wall_ms": 850.0376800075173
+            }
+          ],
+          "head": {
+            "finite": 248077,
+            "top5_ids": [
+              321,
+              198,
+              279,
+              440,
+              378
+            ],
+            "top5_values": [
+              24.25,
+              14.25,
+              12.1875,
+              11.875,
+              10.8125
+            ],
+            "sha256": "209d9f0d0fa73f49bd92911014f7d94d6ad80e14b757e880efd8d8397628cca4"
+          },
+          "timings": {
+            "commit_seconds": 0.0,
+            "draft_seconds": 0.0,
+            "target_seconds": 4.084842346191406
+          },
+          "memory_total": {
+            "a4_affine_bindings": 0,
+            "a4_outlier_count_bindings": 0,
+            "canonical_g4_product_slices": 0,
+            "compact_sq2_product_slices": 0,
+            "derived_projection_bytes": 0,
+            "device_compute_capability": 150,
+            "e0m3_one_product_slices": 0,
+            "gdn_fused_replay_rounds": 0,
+            "gdn_fused_replay_storage_bytes": 0,
+            "graph_oom_fallbacks": 0,
+            "head_int8_activations_bindings": 0,
+            "interleaved_packed_weights": 0,
+            "library_weights_bytes": 0,
+            "library_workspace_bytes": 0,
+            "mapped_proposal_head": 0,
+            "output_bytes": 1001472,
+            "packed_balanced_scratch_bytes": 0,
+            "packed_tiling_automatic": 0,
+            "packed_tiling_budget_limited": 0,
+            "persistent_bytes": 19912704,
+            "registered_host_weight_bytes": 0,
+            "resident_weights_bytes": 27465294336,
+            "rtx4090_product_slices": 0,
+            "shared_packed_product_slices": 0,
+            "shi4_3p_down": 0,
+            "shi4_3p_gate_up": 0,
+            "shi4_3p_rtx5090_down": 0,
+            "shi4_3p_rtx5090_gate_up": 0,
+            "shi4_3p_three_stage_wide_down": 0,
+            "shi4_3p_three_stage_wide_gate_up": 0,
+            "shi4_tiled_down": 0,
+            "shi4_tiled_gate_up": 0,
+            "shi4_verifier_a4_down": 0,
+            "shi4_verifier_a4_gate_up": 0,
+            "signed_product_slices": 0,
+            "sm8x_cutlass_product_slices": 0,
+            "state_bytes": 153886720,
+            "tiled_append_shift_weights": 0,
+            "tiled_dense_weights": 0,
+            "tiled_expert_weights": 0,
+            "tp_slot_bytes": 33554432,
+            "verifier_a4_min_columns": 0,
+            "vocabulary_transpose_bytes": 0,
+            "weights_device_objects": 21903,
+            "weights_file_bytes": 0,
+            "weights_h2d_bytes": 27464225280,
+            "weights_host_capacity": 0,
+            "weights_host_objects": 0,
+            "weights_owned_value": 0,
+            "weights_peak_staging": 0,
+            "weights_read_bytes": 27464347904,
+            "workspace_bytes": 440266752
+          },
+          "phase": "measurement",
+          "index": 3
+        }
+      ]
+    }
+  ],
+  "ld_preload": null,
+  "finished_at": "2026-12-09T15:38:59+0800"
+}

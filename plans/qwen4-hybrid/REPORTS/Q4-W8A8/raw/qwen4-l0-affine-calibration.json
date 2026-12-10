@@ -1,0 +1,105 @@
+{
+  "method": "first 256 tokens fit; last 256 held out; per-channel output affine",
+  "variants": {
+    "plain/gdn.qkvz": {
+      "metrics": {
+        "raw": {
+          "relL2": NaN,
+          "max_abs": NaN
+        },
+        "scale": {
+          "relL2": 0.013531160308215403,
+          "max_abs": 0.921875
+        },
+        "bias": {
+          "relL2": 0.013320132633056226,
+          "max_abs": 0.822265625
+        },
+        "scale_bias": {
+          "relL2": 0.013323745808854358,
+          "max_abs": 0.890625
+        }
+      },
+      "alpha_min": 0.9676056504249573,
+      "alpha_max": 1.0256915092468262,
+      "alpha_abs_mean_delta": 0.002135522896423936,
+      "bias_abs_mean": 0.0017229904187843204,
+      "bias_abs_max": 0.04631144925951958
+    },
+    "plain/attn.qkv": {
+      "metrics": {
+        "raw": {
+          "relL2": NaN,
+          "max_abs": NaN
+        },
+        "scale": {
+          "relL2": 0.02148355407619937,
+          "max_abs": 0.3671875
+        },
+        "bias": {
+          "relL2": 0.020935391426628376,
+          "max_abs": 0.359375
+        },
+        "scale_bias": {
+          "relL2": 0.0210847641013839,
+          "max_abs": 0.359375
+        }
+      },
+      "alpha_min": 0.9765891432762146,
+      "alpha_max": 1.0229517221450806,
+      "alpha_abs_mean_delta": 0.0030097265262156725,
+      "bias_abs_mean": 0.0019357907585799694,
+      "bias_abs_max": 0.03330059349536896
+    },
+    "h512/gdn.qkvz": {
+      "metrics": {
+        "raw": {
+          "relL2": NaN,
+          "max_abs": NaN
+        },
+        "scale": {
+          "relL2": 0.007140122540060628,
+          "max_abs": 0.125
+        },
+        "bias": {
+          "relL2": 0.007068743052921758,
+          "max_abs": 0.125
+        },
+        "scale_bias": {
+          "relL2": 0.007099112216366133,
+          "max_abs": 0.125
+        }
+      },
+      "alpha_min": 0.9905505776405334,
+      "alpha_max": 1.007014513015747,
+      "alpha_abs_mean_delta": 0.0010803217301145196,
+      "bias_abs_mean": 0.0009237799677066505,
+      "bias_abs_max": 0.008008022792637348
+    },
+    "h512/attn.qkv": {
+      "metrics": {
+        "raw": {
+          "relL2": NaN,
+          "max_abs": NaN
+        },
+        "scale": {
+          "relL2": 0.011516871688664498,
+          "max_abs": 0.109375
+        },
+        "bias": {
+          "relL2": 0.01134285408393953,
+          "max_abs": 0.1171875
+        },
+        "scale_bias": {
+          "relL2": 0.01140348844639299,
+          "max_abs": 0.109375
+        }
+      },
+      "alpha_min": 0.9912226796150208,
+      "alpha_max": 1.0095289945602417,
+      "alpha_abs_mean_delta": 0.0014406200498342514,
+      "bias_abs_mean": 0.0010366127826273441,
+      "bias_abs_max": 0.00710902689024806
+    }
+  }
+}

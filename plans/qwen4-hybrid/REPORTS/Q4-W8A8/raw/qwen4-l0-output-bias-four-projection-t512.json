@@ -1,0 +1,166 @@
+{
+  "input": "/home/annacomnena/shifter-sm75/plans/qwen4-hybrid/REPORTS/Q4-W8A8/raw/qwen4-real-layer0-hc-t512.npy",
+  "method": "mean per-output-channel residual on first 256 tokens; BF16 output rounding; second 256 tokens held out",
+  "variants": {
+    "plain/gdn.qkvz.w8": {
+      "shape": [
+        12288,
+        2048
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.013507151015166237,
+        "max_abs": 0.84375,
+        "finite": 3145728
+      },
+      "after_bias": {
+        "relL2": 0.013200877806277088,
+        "max_abs": 0.84375,
+        "finite": 3145728
+      },
+      "bias_abs_mean": 0.0020942867267876863,
+      "bias_abs_max": 0.07031702995300293
+    },
+    "plain/attn.qkv.w8": {
+      "shape": [
+        9216,
+        2048
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.02128988335812026,
+        "max_abs": 0.3671875,
+        "finite": 2359296
+      },
+      "after_bias": {
+        "relL2": 0.020851719868891866,
+        "max_abs": 0.359375,
+        "finite": 2359296
+      },
+      "bias_abs_mean": 0.0020320976618677378,
+      "bias_abs_max": 0.03842663764953613
+    },
+    "plain/gdn.out.w8": {
+      "shape": [
+        2048,
+        4096
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.04672185218715169,
+        "max_abs": 0.15234375,
+        "finite": 524288
+      },
+      "after_bias": {
+        "relL2": 0.04343248502892199,
+        "max_abs": 0.166015625,
+        "finite": 524288
+      },
+      "bias_abs_mean": 0.0039839958772063255,
+      "bias_abs_max": 0.06651328504085541
+    },
+    "plain/attn.out.w8": {
+      "shape": [
+        2048,
+        4096
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.024848083409495,
+        "max_abs": 0.0283203125,
+        "finite": 524288
+      },
+      "after_bias": {
+        "relL2": 0.01696767417170552,
+        "max_abs": 0.025390625,
+        "finite": 524288
+      },
+      "bias_abs_mean": 0.0017874499317258596,
+      "bias_abs_max": 0.02147674560546875
+    },
+    "h512/gdn.qkvz.w8": {
+      "shape": [
+        12288,
+        2048
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.0071011040132489935,
+        "max_abs": 0.125,
+        "finite": 3145728
+      },
+      "after_bias": {
+        "relL2": 0.007005814915038488,
+        "max_abs": 0.125,
+        "finite": 3145728
+      },
+      "bias_abs_mean": 0.0011307114036753774,
+      "bias_abs_max": 0.009075164794921875
+    },
+    "h512/attn.qkv.w8": {
+      "shape": [
+        9216,
+        2048
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.011430044307580264,
+        "max_abs": 0.1171875,
+        "finite": 2359296
+      },
+      "after_bias": {
+        "relL2": 0.011260601972546525,
+        "max_abs": 0.109375,
+        "finite": 2359296
+      },
+      "bias_abs_mean": 0.0011137529509142041,
+      "bias_abs_max": 0.006882593035697937
+    },
+    "h512/gdn.out.w8": {
+      "shape": [
+        2048,
+        4096
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.013048172134712887,
+        "max_abs": 0.0390625,
+        "finite": 524288
+      },
+      "after_bias": {
+        "relL2": 0.011044837272754467,
+        "max_abs": 0.03125,
+        "finite": 524288
+      },
+      "bias_abs_mean": 0.0018337959190830588,
+      "bias_abs_max": 0.013478431850671768
+    },
+    "h512/attn.out.w8": {
+      "shape": [
+        2048,
+        4096
+      ],
+      "calibration_tokens": 256,
+      "heldout_tokens": 256,
+      "before": {
+        "relL2": 0.01494107549644069,
+        "max_abs": 0.013671875,
+        "finite": 524288
+      },
+      "after_bias": {
+        "relL2": 0.011701037671347893,
+        "max_abs": 0.0111083984375,
+        "finite": 524288
+      },
+      "bias_abs_mean": 0.0010172741021960974,
+      "bias_abs_max": 0.0056324005126953125
+    }
+  }
+}
