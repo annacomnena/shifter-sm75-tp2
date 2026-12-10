@@ -114,6 +114,7 @@ class PreparedRecipe {
     // Diagnostic-only per-layer BF16 residual snapshots for TP=1 numerical work.
     void enable_layer_trace(bool enabled);
     std::vector<std::vector<std::uint16_t>> take_layer_trace();
+    std::vector<std::vector<std::uint16_t>> take_gdn_trace();
 
   private:
     struct Impl;

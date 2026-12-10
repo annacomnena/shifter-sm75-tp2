@@ -40,6 +40,9 @@ struct TextExecutionView {
     Tensor qsa_records{};
     Tensor ple_records{};
     Tensor conditioning_hidden{};
+    // Diagnostic-only BF16 snapshots of layer 0's GDN activation, query, gate,
+    // recurrent output, and normalized output. Null disables capture.
+    std::vector<std::vector<std::uint16_t>>* gdn_trace = nullptr;
 };
 
 // Contiguous ids/cache_positions I32 [W,B], RoPE positions I32 [W*B] or [W*B,3],

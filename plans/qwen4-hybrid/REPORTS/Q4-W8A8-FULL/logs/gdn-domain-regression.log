@@ -1,0 +1,12 @@
+===[ A16 TP2 domain and split regressions ]===
+xid baseline: 205 rows (marker 2026-12-10T15:34:37.949361951)
+gpu before:
+    0, 1022 MiB, 22528 MiB, 51, 7 %, P2
+    1, 58 MiB, 22528 MiB, 47, 5 %, P8
+..................................................                       [100%]
+50 passed, 27 deselected in 14.49s
+gpu after:
+    0, 1023 MiB, 22528 MiB, 51, 9 %, P2
+    1, 58 MiB, 22528 MiB, 46, 8 %, P8
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

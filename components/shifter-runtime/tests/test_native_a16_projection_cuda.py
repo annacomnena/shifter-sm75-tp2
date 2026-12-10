@@ -69,7 +69,8 @@ def test_wide_and_partial_tiles_match_independent_exact_dot(projection_probe, co
 
 
 @pytest.mark.parametrize('rows,columns,boundaries', [(1024,2048,[0,512,1024]),
-    (1024,5120,[0,512,1024]), (9216,512,[0,4096,4608,8704,9216])])
+    (1024,5120,[0,512,1024]), (9216,512,[0,4096,4608,8704,9216]),
+    (6144,2048,[0,4096,6144]), (4608,2048,[0,2048,2304,4352,4608])])
 @pytest.mark.parametrize('tokens', [4,8,16,32,33])
 @pytest.mark.parametrize('split', [False,True])
 def test_fused_domains_preserve_independent_channel_inputs(projection_probe, rows, columns, boundaries, tokens, split):

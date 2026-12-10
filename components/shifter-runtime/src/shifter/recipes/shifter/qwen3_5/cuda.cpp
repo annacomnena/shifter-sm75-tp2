@@ -218,6 +218,7 @@ struct RankEngine {
     std::vector<std::vector<std::int32_t>> qsa_trace_selections_;
     bool layer_trace_ = false;
     std::vector<std::vector<std::uint16_t>> layer_trace_values_;
+    std::vector<std::vector<std::uint16_t>> gdn_trace_values_;
     bool graphs;
     bool protect;
     const bool protect_int8_query;
@@ -446,12 +447,18 @@ struct RankEngine {
                 ? static_a4_verifier_regions : regions;
             if (qsa_trace_ && tp_rank == 0) qsa_trace_selections_.clear();
             q::execution::TextExecutionView text_view{
-                *parameters, r.work, device.execution_view(), r.decoder.text_kv,
-                r.state_images.linear(), &bindings, tp_p2p.enabled() ? &tp_p2p : nullptr,
-                &r.state_images, r.decoder.indexer_cache(),
-                (qsa_trace_ && tp_rank == 0) ? &qsa_trace_selections_ : nullptr,
-                nullptr, Tensor{}, Tensor{},
-                input.conditioning_hidden.data
+                .parameters = *parameters,
+                .workspace = r.work,
+                .execution = device.execution_view(),
+                .cache = r.decoder.text_kv,
+                .states = r.state_images.linear(),
+                .regions = &bindings,
+                .tp = tp_p2p.enabled() ? &tp_p2p : nullptr,
+                .state_images = &r.state_images,
+                .indexer_cache = r.decoder.indexer_cache(),
+                .qsa_selections =
+                    (qsa_trace_ && tp_rank == 0) ? &qsa_trace_selections_ : nullptr,
+                .conditioning_hidden = input.conditioning_hidden.data
                     ? packed(input.conditioning_hidden, {cond_hidden_dim(), count * batch})
                     : Tensor{}};
             if (qwen4_mtp() && verifying && batch == 1 && count > 1 && qsa_verify_records.size()) {
@@ -472,7 +479,9 @@ struct RankEngine {
             }
             if (layer_trace_ && tp_rank == 0) {
                 layer_trace_values_.clear();
+                gdn_trace_values_.clear();
                 text_view.layer_trace = &layer_trace_values_;
+                text_view.gdn_trace = &gdn_trace_values_;
             }
             q::execution::TextRun run(text_view, inputs, update, attention_envelope(),
                                       input.hidden);
@@ -2926,6 +2935,10 @@ std::vector<std::vector<std::uint16_t>> PreparedRecipe::take_layer_trace() {
     auto out = std::move(vec);
     vec.clear();
     return out;
+}
+
+std::vector<std::vector<std::uint16_t>> PreparedRecipe::take_gdn_trace() {
+    return std::move(impl_->ranks[0]->gdn_trace_values_);
 }
 std::vector<std::vector<std::int32_t>> PreparedRecipe::take_qsa_trace() {
     auto& vec = impl_->ranks[0]->qsa_trace_selections_;

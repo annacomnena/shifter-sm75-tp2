@@ -1,0 +1,9 @@
+===[ Qwen4 full W8A8 dense TP2 logits ]===
+xid baseline: 205 rows (marker 2026-12-10T11:22:14.624341329)
+gpu before:
+    0, 1019 MiB, 22528 MiB, 50, 10 %, P2
+    1, 58 MiB, 22528 MiB, 44, 6 %, P8
+gpu after:
+    0, 1020 MiB, 22528 MiB, 51, 8 %, P2
+    1, 58 MiB, 22528 MiB, 50, 3 %, P5
+exit code: 1 | xid rows: 205 -> 205 | new: 0

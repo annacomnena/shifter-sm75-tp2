@@ -392,7 +392,16 @@ void pquant_a16_matrix(const Tensor& x,const Weight& w,Tensor& out,MemoryArena& 
 }
 void pquant_a16_split(const Tensor& x,const Weight& w,std::span<const Tensor> out,MemoryArena& ws,cudaStream_t stream) {
     validate_pquant_weight(w);auto scope=ws.scope();auto p=pquant_operands(x,w);
-    auto* input=prepare_input(x,w,ws,p,stream);const auto domains=pquant_domains(w.n);
+    const auto domains=pquant_domains(w.n);
+    if (out.size() != static_cast<std::size_t>(domains.count))
+        throw std::invalid_argument("pquant A16 split: output count differs from scale domains");
+    for (int domain = 0; domain < domains.count; ++domain) {
+        const int end = domain + 1 < domains.count ? domains.begin[domain + 1] : w.n;
+        if (out[domain].ne[0] != end - domains.begin[domain] ||
+            out[domain].ne[1] != x.ne[1])
+            throw std::invalid_argument("pquant A16 split: output shape differs from scale domain");
+    }
+    auto* input=prepare_input(x,w,ws,p,stream);
     const bool four_column_tile = w.k == 2048 && x.ne[1] == 4 && domains.count == 2;
     if(w.k<5120 && !four_column_tile){
         for(int d=0;d<domains.count;++d){const int begin=domains.begin[d],end=d+1<domains.count?domains.begin[d+1]:w.n;

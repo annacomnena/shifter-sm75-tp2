@@ -427,22 +427,44 @@ void TextRun::gdn(const BlockParameters& block, std::uint32_t compact_layer,
     } else {
         ops::silu_gated_rmsnorm(o, p.norm, z, cfg.rms_norm_eps, normalized, cuda);
     }
+    const auto trace_gdn = [&](const Tensor& value) {
+        if (compact_layer != 0 || !view_.gdn_trace) return;
+        {
+            std::vector<std::uint16_t> snapshot(
+                static_cast<std::size_t>(value.bytes()) / 2);
+            CUDA_CHECK(cudaMemcpyAsync(snapshot.data(), value.data, value.bytes(),
+                                       cudaMemcpyDeviceToHost, cuda.stream()));
+            CUDA_CHECK(cudaStreamSynchronize(cuda.stream()));
+            view_.gdn_trace->push_back(std::move(snapshot));
+        }
+    };
+    trace_gdn(h);
+    trace_gdn(qc);
+    trace_gdn(z);
+    trace_gdn(o);
+    trace_gdn(normalized);
     const auto& regions = view_.regions ? *view_.regions : default_regions();
     Tensor norm_flat    = normalized.view({dimension(gdn.value_width()), tokens});
     if (hc_output) {
         if (view_.tp && view_.tp->enabled()) {
             Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
             regions.projections.linear(norm_flat, p.output.weight, partial, p.output.policy, work, cuda);
+            trace_gdn(partial);
             ops::p2p_sum_contribution_bf16(*view_.tp, 0, tokens, *hc_output, cuda);
+            trace_gdn(*hc_output);
         } else {
             regions.projections.linear(norm_flat, p.output.weight, *hc_output, p.output.policy, work, cuda);
+            trace_gdn(*hc_output);
         }
     } else if (view_.tp && view_.tp->enabled()) {
         Tensor partial = view_.tp->local_slot_tensor(0, tokens, residual_.device);
         regions.projections.linear(norm_flat, p.output.weight, partial, p.output.policy, work, cuda);
+        trace_gdn(partial);
         ops::p2p_allreduce_residual_bf16(*view_.tp, 0, tokens, residual_, cuda);
+        trace_gdn(residual_);
     } else {
         regions.projections.add(norm_flat, p.output.weight, residual_, p.output.policy, work, cuda);
+        trace_gdn(residual_);
     }
 }
 
@@ -721,7 +743,7 @@ void TextRun::execute() {
         throw std::invalid_argument("Qwen4 text execution requires a multi-stream residual");
     prefix();
     std::uint32_t compact_ple = 0;
-    const bool layer_trace = view_.layer_trace && (!view_.tp || !view_.tp->enabled());
+    const bool layer_trace = view_.layer_trace != nullptr;
     const auto trace_residual = [&] {
         if (!layer_trace) return;
         std::vector<std::uint16_t> snapshot(static_cast<std::size_t>(residual_.bytes()) / 2);
@@ -743,5 +765,6 @@ void TextRun::execute() {
     }
     finish();
 }
+
 
 } // namespace shifter_native::models::qwen3_5::execution

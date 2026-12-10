@@ -68,6 +68,7 @@ WeightProfile describe_profile(const ProjectionProfile& weights) {
             return {Format::Bf16, {2048, 2048, 1024, 1024}, w.policy};
     }
     if(w.n==12288 && w.k==2048 && w.qtype==QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{2048,4096},w.policy,LinearPolicy::A16Only,w.signed_h512};
+    if(w.n==6144 && w.k==2048 && w.qtype==QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{2048,2048,1024,1024},w.policy,LinearPolicy::A16Only,w.signed_h512};
     if (w.n == 16384 && w.k == 5120) {
         if (w.qtype == QType::PQ_INT8_CHANNEL_BF16) return {Format::PquantInt8,{5120,6144},w.policy,LinearPolicy::A16Only,w.signed_h512};
     }

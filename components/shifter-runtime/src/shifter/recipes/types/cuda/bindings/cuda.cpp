@@ -188,6 +188,8 @@ PYBIND11_MODULE(_cuda, m) {
              py::call_guard<py::gil_scoped_release>())
         .def("take_layer_trace", &PreparedRecipe::take_layer_trace,
              py::call_guard<py::gil_scoped_release>())
+        .def("take_gdn_trace", &PreparedRecipe::take_gdn_trace,
+             py::call_guard<py::gil_scoped_release>())
         .def("configure_shi4", &PreparedRecipe::configure_shi4, py::arg("clips"),
              py::arg("three_product") = false, py::call_guard<py::gil_scoped_release>());
 }

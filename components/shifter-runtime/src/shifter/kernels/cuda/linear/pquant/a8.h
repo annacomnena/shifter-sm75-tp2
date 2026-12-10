@@ -6,18 +6,20 @@
 namespace shifter_native::ops::detail {
 inline int pquant_domain_count(int rows) {
     return rows == 34816 || rows == 17408 || rows == 16384 || rows == 12288 ||
-                   rows == 8192 || rows == 1024
+                   rows == 8192 || rows == 6144 || rows == 1024
                ? 2
-           : rows == 14336 || rows == 9216 || rows == 7168 ? 4
+           : rows == 14336 || rows == 9216 || rows == 7168 || rows == 4608 ? 4
                                                            : 1;
 }
 inline PquantDomains pquant_domains(int rows, bool shared_input_scales = false) {
     if (shared_input_scales) return {};
     if (rows == 1024) return {2, {0, 512, 0, 0}};
     if (rows == 8192) return {2, {0, 5120, 0, 0}};
+    if (rows == 6144) return {2, {0, 4096, 0, 0}};
     if (rows == 12288) return {2, {0, 8192, 0, 0}};
     if (rows == 7168) return {4, {0, 3072, 3584, 6656}};
     if (rows == 9216) return {4, {0, 4096, 4608, 8704}};
+    if (rows == 4608) return {4, {0, 2048, 2304, 4352}};
     if (rows == 17408) return {2, {0, 8704, 0, 0}};
     if (rows == 34816) return {2, {0, 17408, 0, 0}};
     if (rows == 16384) return {2, {0, 10240, 0, 0}};

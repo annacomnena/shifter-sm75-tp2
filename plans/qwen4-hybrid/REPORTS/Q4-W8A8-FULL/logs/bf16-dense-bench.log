@@ -1,0 +1,13 @@
+===[ Qwen4 BF16 dense baseline throughput ]===
+xid baseline: 205 rows (marker 2026-12-10T15:46:56.108679894)
+gpu before:
+    0, 1013 MiB, 22528 MiB, 48, 9 %, P2
+    1, 58 MiB, 22528 MiB, 47, 7 %, P8
+{"prefill_tokens": 128, "prefill_native_seconds": 0.11818787384033204, "prefill_wall_seconds": 0.11993240797892213, "prefill_native_tokens_per_second": 1083.0214288559232, "decode_native_tokens_per_second": 76.16386023103311, "decode_native_seconds": 0.31511007881164554, "decode_wall_tokens_per_second": 70.13706440408453, "decode_wall_seconds": 0.3421871189493686, "text": ", state isolation, and finite checks. Continue with runtime evidence, state isolation, and finite checks. Continue with runtime evidence", "decode_tokens": [11, 1528, 29310, 11, 321, 33093, 11988, 13, 14569, 440, 15135, 5721, 11, 1528, 29310, 11, 321, 33093, 11988, 13, 14569, 440, 15135, 5721]}
+{"prefill_tokens": 512, "prefill_native_seconds": 0.2624209899902344, "prefill_wall_seconds": 0.26521715405397117, "prefill_native_tokens_per_second": 1951.0634420632791, "decode_native_tokens_per_second": 78.61211676902954, "decode_native_seconds": 0.3052964477539062, "decode_wall_tokens_per_second": 73.0517885339559, "decode_wall_seconds": 0.3285340507281944, "text": ", state isolation, and finite checks. Continue with runtime evidence, state isolation, and finite checks. Continue with runtime evidence", "decode_tokens": [11, 1528, 29310, 11, 321, 33093, 11988, 13, 14569, 440, 15135, 5721, 11, 1528, 29310, 11, 321, 33093, 11988, 13, 14569, 440, 15135, 5721]}
+{"output": "/home/annacomnena/shifter-sm75/plans/qwen4-hybrid/REPORTS/Q4-W8A8-FULL/logs/bf16-dense-bench.json"}
+gpu after:
+    0, 1013 MiB, 22528 MiB, 51, 12 %, P2
+    1, 58 MiB, 22528 MiB, 51, 1 %, P5
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

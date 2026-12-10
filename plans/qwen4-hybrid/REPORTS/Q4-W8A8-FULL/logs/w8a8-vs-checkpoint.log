@@ -1,0 +1,11 @@
+===[ Qwen4 W8A8 versus saved FP32 checkpoint logits ]===
+xid baseline: 205 rows (marker 2026-12-10T15:51:24.842052340)
+gpu before:
+    0, 1011 MiB, 22528 MiB, 50, 8 %, P2
+    1, 58 MiB, 22528 MiB, 46, 12 %, P8
+{"candidate": "models/Qwen4-35B-A3B-Shifter-W4W5-DenseW8A8-H512.shiftr", "decode": {"candidate_max": 19.125, "candidate_top1": 17, "candidate_top5": [17, 16, 18, 15, 19], "cosine_similarity": 0.9738645681308088, "kl_reference_to_candidate": 0.05630324224663834, "max_abs": 2.232354521751404, "mean_abs": 0.32211368415447433, "reference_max": 19.00424575805664, "reference_top1": 17, "reference_top5": [17, 18, 16, 15, 19], "rel_l2": 0.22733686520094115, "shape": [248077], "top1_equal": true, "top5_overlap": 5}, "decode_input": 220, "prefill": {"candidate_max": 18.125, "candidate_top1": 220, "candidate_top5": [220, 907, 271, 17, 318], "cosine_similarity": 0.9812009390238368, "kl_reference_to_candidate": 0.011885904317224458, "max_abs": 2.270697832107544, "mean_abs": 0.33045580355738446, "reference_max": 18.409156799316406, "reference_top1": 220, "reference_top5": [220, 907, 271, 318, 313], "rel_l2": 0.19692906860752382, "shape": [248077], "top1_equal": true, "top5_overlap": 4}, "prefill_tokens": [16, 478, 220, 16, 283], "reference": "/tmp/q4-full-logits-dec8"}
+gpu after:
+    0, 1011 MiB, 22528 MiB, 50, 11 %, P2
+    1, 58 MiB, 22528 MiB, 48, 4 %, P5
+exit code: 0 | xid rows: 205 -> 205 | new: 0
+clean: no new Xid

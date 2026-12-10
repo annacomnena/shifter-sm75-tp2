@@ -1,0 +1,9 @@
+===[ Qwen4 full W8A8 dense TP1 layer trace ]===
+xid baseline: 205 rows (marker 2026-12-10T11:27:21.278071682)
+gpu before:
+    0, 1025 MiB, 22528 MiB, 50, 7 %, P2
+    1, 58 MiB, 22528 MiB, 45, 5 %, P8
+gpu after:
+    0, 1024 MiB, 22528 MiB, 50, 7 %, P2
+    1, 58 MiB, 22528 MiB, 45, 5 %, P8
+exit code: 1 | xid rows: 205 -> 205 | new: 0
